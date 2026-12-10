@@ -339,6 +339,28 @@ class TestDependencies:
         assert IssueRelation.objects.count() == 1
 
     @pytest.mark.django_db
+    @pytest.mark.parametrize(
+        "url_for,relation_type",
+        [(dep_url, "blocked_by"), (rel_url, "relates_to")],
+        ids=["dependency", "custom"],
+    )
+    def test_delete_with_hidden_related_item_is_not_found(
+        self, api_key_client, sync_activity, world, url_for, relation_type
+    ):
+        """a1 (caller is a member) is related to g1 in a private project the caller is not in.
+
+        Removal must 404 (same as a missing relation, so existence is not revealed) and leave the row alone.
+        """
+        relation = IssueRelation.objects.create(
+            issue=world.a1, related_issue=world.g1, relation_type=relation_type, project=world.alp, workspace=world.ws
+        )
+        response = api_key_client.delete(url_for(world.a1, world.g1))
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert response.data == api_key_client.delete(url_for(world.a1, world.a2)).data  # same body as "no relation"
+        assert IssueRelation.objects.filter(pk=relation.pk).exists()
+        assert not sync_activity.delay.called
+
+    @pytest.mark.django_db
     def test_delete_missing(self, api_key_client, world):
         assert api_key_client.delete(dep_url(world.a1, world.a2)).status_code == status.HTTP_404_NOT_FOUND
         unknown = SimpleNamespace(id=uuid.uuid4(), project_id=world.alp.id)

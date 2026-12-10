@@ -315,6 +315,8 @@ class _WorkItemRelationBase(BaseAPIView):
         source = self.get_source(slug, project_id, issue_id)
         if source is None:
             return _error("Work item not found.", status.HTTP_404_NOT_FOUND)
+        if not self.visible_ids(slug).filter(id=related_id).exists():
+            return _error("No such relation between these work items.", status.HTTP_404_NOT_FOUND)
         rows = list(self.relation_rows(source.id, [related_id]).filter(relation_type__in=self.stored_types))
         if not rows:
             return _error("No such relation between these work items.", status.HTTP_404_NOT_FOUND)
