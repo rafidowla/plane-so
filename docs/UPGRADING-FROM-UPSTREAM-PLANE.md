@@ -175,6 +175,30 @@ most edits 1–12 lines. Keep this list handy during a merge:
 >   property, attachment upload + preview, Jira sample preview, Monday theme.
 > - Pre-existing, not from this sync: `expand=issue_attachments` (`app/serializers/base.py`) does
 >   not filter `is_uploaded=True`, so a failed upload stays listed on the work item.
+>
+> **2026-12-10 sync (upstream `18bdefae33..e9deb37b94`, 56 commits, ~25 security fixes).**
+>
+> - 16 conflicted files, all resolved keep-both / stricter-wins. FORK marker count unchanged
+>   (1707 across 584 files, per file identical to the pre-merge commit); no render slot was silently dropped.
+> - Proof-of-email invites (#10305, #10518): `can_claim_invites_by_email(user)` (= `is_email_verified`)
+>   now lives in `authentication/utils/workspace_project_join.py` and gates listing/accepting your own
+>   invitations (`UserWorkspaceInvitationsViewSet`) and the sign-in auto-join. The fork's PSR-124
+>   pending/expiry filters and `@transaction.atomic` sit on top of it. The token-based join
+>   (`WorkspaceJoinEndpoint`) is its own proof, so PSR-124 auto-invites cannot bypass the check.
+> - Sign-up with `ENABLE_SIGNUP=0` (`adapter/base.py`) now needs BOTH the fork's pending, non-expired
+>   invitation AND upstream's `__is_proven_invitee` (magic code/OAuth, or the invite token for a password
+>   sign-up).
+> - Invite endpoints: upstream caps removal of an invitation at the requester's role and returns the
+>   role-aware (token-free for non-admins) serializer; kept alongside PSR-124 spot removal and PSR-125 audit.
+> - `ProjectBulkAssetEndpoint`: upstream's cross-project guard (assets already owned by an issue, comment
+>   or page cannot be re-homed) is applied after the fork's PSR-104 unattached-description-image branch.
+> - `LIVE_SERVER_SECRET_KEY` default is now `None` (was the fork's `""`); both mean "not configured".
+> - `analytics_plot.py` now uses `estimate_value_as_float`; keep `Q` (fork guest scope), no `FloatField`/`Cast`.
+> - Web: #10440 changed the attachment list item to show the stored file name as-is (it already includes
+>   the extension), so the fork's `${name}.${ext}` label was dropped.
+> - Trap: the husky pre-commit (`oxlint --deny-warnings`) fails on this merge because of 3 warnings in
+>   upstream-authored, untouched files (`list-layout-loader.tsx`, `auth-forms/form-root.tsx`); it cannot
+>   pass without editing upstream code or bypassing the hook.
 
 ---
 
