@@ -22,6 +22,9 @@ from .project import (
 from .base import (
     allow_permission,
     issue_hidden_from_guest,
+    issue_hidden_from_guest_user,
+    visible_issue_q,
+    visible_relation_prefetches,
     ROLE,
     # FORK: PSR-125
     SUPER_ADMIN_REQUIRED_ERROR,

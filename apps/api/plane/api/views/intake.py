@@ -123,7 +123,9 @@ class IntakeIssueListCreateAPIEndpoint(BaseAPIView):
             request=request,
             queryset=(issue_queryset),
             on_results=lambda intake_issues: (
-                IntakeIssueSerializer(intake_issues, many=True, fields=self.fields, expand=self.expand).data
+                IntakeIssueSerializer(
+                    intake_issues, many=True, fields=self.fields, expand=self.expand, context={"request": self.request}
+                ).data
             ),
         )
 
@@ -301,7 +303,9 @@ class IntakeIssueDetailAPIEndpoint(BaseAPIView):
         intake_issue_queryset = self.get_queryset().get(issue_id=issue_id)
         # FORK: guest-access PSR-119 — a restricted guest only opens intake items they created; enforced by
         # get_queryset() (upstream's scope, 404 for others' items — was a fork 403 here).
-        intake_issue_data = IntakeIssueSerializer(intake_issue_queryset, fields=self.fields, expand=self.expand).data
+        intake_issue_data = IntakeIssueSerializer(
+            intake_issue_queryset, fields=self.fields, expand=self.expand, context={"request": self.request}
+        ).data
         return Response(intake_issue_data, status=status.HTTP_200_OK)
 
     @intake_docs(

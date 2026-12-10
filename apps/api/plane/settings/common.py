@@ -154,8 +154,10 @@ REST_FRAMEWORK = {
 }
 
 # Number of reverse proxies in front of the API. DRF throttles use it to pick the
-# client IP from X-Forwarded-For. Unset keeps DRF's default (None).
+# client IP from X-Forwarded-For. It defaults to 1 (the bundled proxy): DRF's own
+# default (None) keys on the whole header, which the client controls.
 _num_proxies_raw = os.environ.get("NUM_PROXIES", "").strip()
+REST_FRAMEWORK["NUM_PROXIES"] = 1
 if _num_proxies_raw.isdecimal() and len(_num_proxies_raw) <= 3:
     REST_FRAMEWORK["NUM_PROXIES"] = int(_num_proxies_raw)
 elif _num_proxies_raw:
@@ -501,8 +503,9 @@ if LIVE_BASE_URL and not is_valid_url(LIVE_BASE_URL):
 LIVE_BASE_PATH = os.environ.get("LIVE_BASE_PATH", "/live/")
 
 LIVE_URL = urljoin(LIVE_BASE_URL, LIVE_BASE_PATH) if LIVE_BASE_URL else None
-# FORK: PSR-86 -- shared secret for the API's own calls to the live server (page-content/replace).
-LIVE_SERVER_SECRET_KEY = os.environ.get("LIVE_SERVER_SECRET_KEY", "")
+# Shared secret for server-to-server calls to the live server
+# FORK: PSR-86 -- also used by the API's own calls to the live server (page-content/replace).
+LIVE_SERVER_SECRET_KEY = os.environ.get("LIVE_SERVER_SECRET_KEY")
 
 # WEB URL
 WEB_URL = os.environ.get("WEB_URL")

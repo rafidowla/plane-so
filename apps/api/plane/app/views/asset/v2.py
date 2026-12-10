@@ -10,7 +10,7 @@ from django.conf import settings
 from django.http import HttpResponseRedirect
 from django.utils import timezone
 from django.db import IntegrityError
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 
 # Third party imports
 from rest_framework import status
@@ -28,6 +28,7 @@ from plane.db.models import (
     Page,
     Project,
     ProjectMember,
+    ProjectPage,
     User,
     Workspace,
     WorkspaceMember,
@@ -141,6 +142,32 @@ def can_bind_asset(user, workspace_id, entity_id_field, project_id=None):
     if field == "page_id":
         scope["project_pages__deleted_at__isnull"] = True
     return model.objects.filter(pk=entity_id, workspace_id=workspace_id, **scope).exists()
+
+
+def get_entity_project_id(user, entity_id_field):
+    """The project that owns the issue, comment or page in entity_id_field, or None.
+
+    A page linked to several projects resolves to one the user is an active member of,
+    the link can_bind_asset authorized.
+    """
+    field, entity_id = next(iter(entity_id_field.items()), (None, None))
+    if not entity_id:
+        return None
+    if field == "issue_id":
+        return Issue.objects.filter(pk=entity_id).values_list("project_id", flat=True).first()
+    if field == "comment_id":
+        return IssueComment.objects.filter(pk=entity_id).values_list("project_id", flat=True).first()
+    if field == "page_id":
+        return (
+            ProjectPage.objects.filter(
+                page_id=entity_id,
+                project__project_projectmember__member=user,
+                project__project_projectmember__is_active=True,
+            )
+            .values_list("project_id", flat=True)
+            .first()
+        )
+    return None
 
 
 class UserAssetsV2Endpoint(BaseAPIView):
@@ -349,8 +376,9 @@ class WorkspaceFileAssetEndpoint(BaseAPIView):
             return {"comment_id": entity_id}
         return {}
 
-    def asset_delete(self, asset_id):
-        asset = FileAsset.objects.filter(id=asset_id).first()
+    def asset_delete(self, asset_id, workspace_id, entity_type):
+        # Scope to the entity's workspace and type, so a stale or tampered id can't delete another asset
+        asset = FileAsset.objects.filter(id=asset_id, workspace_id=workspace_id, entity_type=entity_type).first()
         # Check if the asset exists
         if asset is None:
             return
@@ -368,7 +396,7 @@ class WorkspaceFileAssetEndpoint(BaseAPIView):
                 return
             # Delete the previous logo
             if workspace.logo_asset_id:
-                self.asset_delete(workspace.logo_asset_id)
+                self.asset_delete(workspace.logo_asset_id, workspace.id, entity_type)
             # Save the new logo
             before = {"logo": workspace.logo, "logo_asset_id": workspace.logo_asset_id}
             workspace.logo = ""
@@ -392,7 +420,7 @@ class WorkspaceFileAssetEndpoint(BaseAPIView):
                 return
             # Delete the previous cover image
             if project.cover_image_asset_id:
-                self.asset_delete(project.cover_image_asset_id)
+                self.asset_delete(project.cover_image_asset_id, project.workspace_id, entity_type)
             # Save the new cover image
             project.cover_image = ""
             project.cover_image_asset_id = asset_id
@@ -506,6 +534,8 @@ class WorkspaceFileAssetEndpoint(BaseAPIView):
                 {"error": "You don't have the required permissions."},
                 status=status.HTTP_403_FORBIDDEN,
             )
+        # Record the owning project of a bound issue, comment or page (after the cover check above)
+        asset.project_id = asset.project_id or get_entity_project_id(request.user, entity_id_field)
         asset.save()
 
         # Get the presigned URL
@@ -906,6 +936,14 @@ class ProjectBulkAssetEndpoint(BaseAPIView):
             workspace__slug=slug,
             created_by=request.user,
         ).filter(Q(project_id=project_id) | Q(project_id__isnull=True) | unattached_description_asset)
+        # A legacy asset (empty project_id) already owned through its issue, comment or page
+        # cannot be moved into another project.
+        page_links = ProjectPage.objects.filter(page_id=OuterRef("page_id"))
+        assets = assets.filter(
+            Q(issue__isnull=True) | Q(issue__project_id=project_id),
+            Q(comment__isnull=True) | Q(comment__project_id=project_id),
+            Q(page__isnull=True) | ~Exists(page_links) | Exists(page_links.filter(project_id=project_id)),
+        )
 
         # Get the first asset
         asset = assets.first()
@@ -975,12 +1013,12 @@ class ProjectBulkAssetEndpoint(BaseAPIView):
             # For some cases, the bulk api is called after the comment is deleted
             # creating an integrity error
             try:
-                assets.update(comment_id=entity_id)
+                assets.update(comment_id=entity_id, project_id=project_id)
             except IntegrityError:
                 pass
 
         if asset.entity_type == FileAsset.EntityTypeContext.PAGE_DESCRIPTION:
-            assets.update(page_id=entity_id)
+            assets.update(page_id=entity_id, project_id=project_id)
 
         if asset.entity_type == FileAsset.EntityTypeContext.DRAFT_ISSUE_DESCRIPTION:
             # For some cases, the bulk api is called after the draft issue is deleted
