@@ -18,7 +18,7 @@ from unittest import mock
 import pytest
 from rest_framework import status
 
-from plane.db.models import DeployBoard, FileAsset, Project
+from plane.db.models import DeployBoard, FileAsset, Issue, Project, State
 
 
 @pytest.fixture
@@ -43,7 +43,11 @@ def published_board(db, workspace, project):
 
 
 def _asset(workspace, user, *, name, content_type, project):
+    # Upstream only serves assets bound to an issue the public board shows (or an external comment on one).
+    state = State.objects.create(name="Backlog", group="backlog", default=True, project=project, workspace=workspace)
+    issue = Issue.objects.create(name=f"Issue for {name}", project=project, workspace=workspace, state=state)
     return FileAsset.objects.create(
+        issue=issue,
         attributes={"name": name, "type": content_type, "size": 1024},
         asset=f"{workspace.id}/{name}",
         size=1024,

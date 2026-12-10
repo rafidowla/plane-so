@@ -264,7 +264,7 @@ def test_join_endpoint_accepts_inside_window_and_honours_custom_days(workspace):
 @pytest.mark.contract
 @pytest.mark.django_db
 def test_user_invitations_list_skips_expired(workspace):
-    user = UserFactory(email="new@example.com")
+    user = UserFactory(email="new@example.com", is_email_verified=True)
     expired = _invite_row(workspace, age_days=8)
     # all requested are expired -> 400, nothing joined, invite kept
     res = _client(user).post("/api/users/me/workspaces/invitations/", {"invitations": [str(expired.id)]}, format="json")
@@ -279,7 +279,7 @@ def test_user_invitations_mixed_joins_fresh_and_keeps_expired(workspace, create_
     from plane.db.models import Workspace
 
     other = Workspace.objects.create(name="Other", owner=create_user, slug="other-ws")
-    user = UserFactory(email="new@example.com")
+    user = UserFactory(email="new@example.com", is_email_verified=True)
     expired = _invite_row(workspace, age_days=8)
     fresh = _invite_row(other, age_days=1)
     res = _client(user).post(
@@ -299,6 +299,9 @@ def test_signup_disabled_expired_invite_does_not_unlock_signup(workspace):
     import logging
 
     adapter.logger = logging.getLogger("test")
+    # A magic-code / OAuth sign-up proves the mailbox (upstream __is_proven_invitee), so only the invite's
+    # state (ours: pending and not expired) decides whether sign-up unlocks.
+    adapter.user_data = {"user": {"is_password_autoset": True}}
     check = adapter._Adapter__check_signup
     with patch("plane.authentication.adapter.base.get_configuration_value", return_value=("0",)):
         _invite_row(workspace, "exp@example.com", age_days=8)
@@ -608,7 +611,7 @@ def test_audit_accept_and_decline(workspace):
 @pytest.mark.contract
 @pytest.mark.django_db
 def test_audit_accept_from_invitations_list(workspace):
-    user = UserFactory(email="acc@example.com")
+    user = UserFactory(email="acc@example.com", is_email_verified=True)
     invite = _invite_row(workspace, "acc@example.com")
     res = _client(user).post("/api/users/me/workspaces/invitations/", {"invitations": [str(invite.id)]}, format="json")
     assert res.status_code == 204
@@ -742,7 +745,7 @@ def _decline_url(workspace, invite):
 @pytest.mark.contract
 @pytest.mark.django_db
 def test_declined_expired_invite_cannot_be_joined_from_user_invitations(workspace):
-    user = UserFactory(email="new@example.com")
+    user = UserFactory(email="new@example.com", is_email_verified=True)
     invite = _invite_row(workspace, age_days=8)
     res = _client(user).post(_decline_url(workspace, invite), {"token": invite.token, "accepted": False}, format="json")
     assert res.status_code == 200
@@ -757,7 +760,7 @@ def test_declined_expired_invite_cannot_be_joined_from_user_invitations(workspac
 @pytest.mark.contract
 @pytest.mark.django_db
 def test_user_invitations_none_acceptable_is_400(workspace):
-    user = UserFactory(email="new@example.com")
+    user = UserFactory(email="new@example.com", is_email_verified=True)
     res = _client(user).post("/api/users/me/workspaces/invitations/", {"invitations": []}, format="json")
     assert res.status_code == 400
 

@@ -14,7 +14,7 @@ from uuid import uuid4
 import pytest
 from rest_framework import status
 
-from plane.db.models import FileAsset, Project, ProjectMember, WorkspaceMember
+from plane.db.models import FileAsset, Issue, Project, ProjectMember, State, WorkspaceMember
 from plane.tests.factories import UserFactory
 
 
@@ -31,8 +31,24 @@ def guest_project(db, workspace, create_user):
     return project
 
 
-def _attachment(workspace, project, creator, is_uploaded):
+def _issue(project, creator):
+    """A work item in ``project`` created by ``creator``.
+
+    A restricted guest only reaches assets bound to an issue they created (upstream
+    ``FileAsset.is_project_accessible_to``), so these tests bind the asset to one.
+    """
+    state = State.objects.create(
+        name="Backlog", group="backlog", default=True, project=project, workspace=project.workspace
+    )
+    issue = Issue.objects.create(name="Guest issue", project=project, workspace=project.workspace, state=state)
+    # Outside a request BaseModel.save() clears created_by, so set it directly
+    Issue.objects.filter(id=issue.id).update(created_by=creator)
+    return issue
+
+
+def _attachment(workspace, project, creator, is_uploaded, issue=None):
     asset = FileAsset(
+        issue=issue,
         attributes={"name": "file.pdf", "type": "application/pdf", "size": 1024},
         asset=f"{workspace.id}/{uuid4().hex}-file.pdf",
         size=1024,
@@ -51,8 +67,14 @@ def _attachment(workspace, project, creator, is_uploaded):
 @pytest.mark.contract
 class TestGenericAssetPatchScope:
     @pytest.mark.django_db
-    def test_patch_denied_for_asset_the_caller_cannot_modify(self, api_key_client, workspace, guest_project):
-        asset = _attachment(workspace, guest_project, UserFactory(), is_uploaded=True)
+    def test_patch_denied_for_asset_the_caller_cannot_modify(
+        self, api_key_client, workspace, guest_project, create_user
+    ):
+        # Bound to an issue the guest created, so reading the asset is allowed and the 403 comes from
+        # can_modify_asset (the asset was uploaded by someone else).
+        asset = _attachment(
+            workspace, guest_project, UserFactory(), is_uploaded=True, issue=_issue(guest_project, create_user)
+        )
 
         response = api_key_client.patch(
             asset_detail_url(workspace.slug, asset.id), {"is_uploaded": False}, format="json"
@@ -63,7 +85,7 @@ class TestGenericAssetPatchScope:
         assert asset.is_uploaded is True
 
     @pytest.mark.django_db
-    def test_uploader_can_confirm_own_upload(self, api_key_client, workspace, guest_project):
+    def test_uploader_can_confirm_own_upload(self, api_key_client, workspace, guest_project, create_user):
         """The upload-then-confirm flow keeps working for a caller who is only a guest."""
         payload = {"name": "upload.png", "type": "image/png", "size": 16, "project_id": str(guest_project.id)}
         with mock.patch("plane.api.views.asset.S3Storage", autospec=True) as mock_storage:
@@ -72,6 +94,9 @@ class TestGenericAssetPatchScope:
         assert created.status_code == status.HTTP_200_OK, getattr(created, "data", None)
         asset = FileAsset.objects.get(id=created.data["asset_id"])
         assert asset.is_uploaded is False
+        # The v1 upload leaves the asset unbound; an integration binds it to a work item afterwards. A restricted
+        # guest only reaches assets of issues they created, so bind it to one of theirs before confirming.
+        FileAsset.objects.filter(id=asset.id).update(issue=_issue(guest_project, create_user))
 
         with mock.patch("plane.api.views.asset.get_asset_object_metadata"):
             response = api_key_client.patch(
@@ -84,7 +109,9 @@ class TestGenericAssetPatchScope:
 
     @pytest.mark.django_db
     def test_patch_does_not_unset_is_uploaded(self, api_key_client, workspace, guest_project, create_user):
-        asset = _attachment(workspace, guest_project, create_user, is_uploaded=True)
+        asset = _attachment(
+            workspace, guest_project, create_user, is_uploaded=True, issue=_issue(guest_project, create_user)
+        )
 
         response = api_key_client.patch(
             asset_detail_url(workspace.slug, asset.id), {"is_uploaded": False}, format="json"

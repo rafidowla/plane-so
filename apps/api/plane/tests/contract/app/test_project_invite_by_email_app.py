@@ -302,7 +302,7 @@ def test_accept_as_guest_caps_project_role(admin_client, workspace, project, pro
 @pytest.mark.django_db
 def test_accept_from_invitations_list(admin_client, workspace, project, project2):
     invite = _pending(admin_client, workspace, project, project2)
-    user = UserFactory(email="new@example.com")
+    user = UserFactory(email="new@example.com", is_email_verified=True)
     res = _client(user).post("/api/users/me/workspaces/invitations/", {"invitations": [str(invite.id)]}, format="json")
     assert res.status_code == 204
     assert ProjectMember.objects.filter(member=user, project__in=[project, project2], is_active=True).count() == 2
@@ -316,7 +316,7 @@ def test_accept_on_signup_path(admin_client, workspace, project, project2):
 
     invite = _pending(admin_client, workspace, project, project2)
     WorkspaceMemberInvite.objects.filter(pk=invite.pk).update(accepted=True)
-    user = UserFactory(email="new@example.com")
+    user = UserFactory(email="new@example.com", is_email_verified=True)
     process_workspace_project_invitations(user)
     assert WorkspaceMember.objects.filter(workspace=workspace, member=user, is_active=True).exists()
     assert ProjectMember.objects.filter(member=user, project__in=[project, project2]).count() == 2
@@ -327,7 +327,7 @@ def test_accept_on_signup_path(admin_client, workspace, project, project2):
 @pytest.mark.django_db
 def test_accept_reactivates_inactive_project_member(admin_client, workspace, project, project2):
     invite = _pending(admin_client, workspace, project, project2)
-    user = UserFactory(email="new@example.com")
+    user = UserFactory(email="new@example.com", is_email_verified=True)
     pm = _proj_member(project, user, 5)
     ProjectMember.objects.filter(pk=pm.pk).update(is_active=False)
     _client(user).post("/api/users/me/workspaces/invitations/", {"invitations": [str(invite.id)]}, format="json")
@@ -540,7 +540,7 @@ def test_signup_path_skips_spots_for_inactive_workspace_member(admin_client, wor
 @pytest.mark.django_db
 def test_invitations_list_accept_skips_spots_without_active_workspace_role(admin_client, workspace, project, project2):
     invite = _pending(admin_client, workspace, project, project2)
-    user = UserFactory(email="new@example.com")
+    user = UserFactory(email="new@example.com", is_email_verified=True)
     with patch("plane.app.views.workspace.invite.accept_project_spots") as accept:
         WorkspaceMember.objects.create(workspace=workspace, member=user, role=15, is_active=False)
         _client(user).post("/api/users/me/workspaces/invitations/", {"invitations": [str(invite.id)]}, format="json")
@@ -826,7 +826,7 @@ def test_declined_invite_is_replaced_and_resent_with_the_note(admin_client, work
 def test_workspace_join_processing_matches_invite_email_case_insensitively(workspace, project):
     from plane.authentication.utils.workspace_project_join import process_workspace_project_invitations
 
-    user = UserFactory(email="mixed@example.com")
+    user = UserFactory(email="mixed@example.com", is_email_verified=True)
     invite = WorkspaceMemberInvite.objects.create(
         workspace=workspace, email="Mixed@Example.com", token="t", role=15, accepted=True, created_by=None
     )

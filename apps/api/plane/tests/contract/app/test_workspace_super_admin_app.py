@@ -38,10 +38,10 @@ def _client(user):
     return client
 
 
-def _add_member(workspace, *, role, super_admin=False, is_active=True):
+def _add_member(workspace, *, role, super_admin=False, is_active=True, email_verified=False):
     return WorkspaceMember.objects.create(
         workspace=workspace,
-        member=UserFactory(),
+        member=UserFactory(is_email_verified=email_verified),
         role=role,
         is_active=is_active,
         is_super_admin=super_admin,
@@ -347,7 +347,8 @@ def test_v1_api_plain_admin_cannot_invite_admin(workspace, plain_admin):
 @pytest.mark.contract
 @pytest.mark.django_db
 def test_stale_invite_does_not_demote_super_admin(workspace, create_user):
-    other = _add_member(workspace, role=20, super_admin=True)
+    # upstream: claiming an invite by email needs a verified email
+    other = _add_member(workspace, role=20, super_admin=True, email_verified=True)
     invite = WorkspaceMemberInvite.objects.create(workspace=workspace, email=other.member.email, role=15)
     response = _client(other.member).post(
         "/api/users/me/workspaces/invitations/", {"invitations": [str(invite.pk)]}, format="json"
