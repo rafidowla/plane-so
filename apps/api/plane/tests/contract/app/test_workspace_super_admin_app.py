@@ -489,3 +489,21 @@ def test_workspace_creator_is_super_admin(session_client, create_user, instance_
     listing = session_client.get("/api/users/me/workspaces/")
     row = next(w for w in listing.data if w["slug"] == "fresh-ws")
     assert row["is_super_admin"] is True
+
+
+# --- members list exposes the flag ----------------------------------------------------------
+
+
+@pytest.mark.contract
+@pytest.mark.django_db
+def test_members_list_and_detail_include_super_admin_flag(workspace, session_client, create_user, plain_admin):
+    response = session_client.get(f"/api/workspaces/{workspace.slug}/members/")
+    assert response.status_code == status.HTTP_200_OK
+    flags = {str(row["id"]): row["is_super_admin"] for row in response.data}
+    owner = WorkspaceMember.objects.get(workspace=workspace, member=create_user)
+    assert flags[str(owner.pk)] is True
+    assert flags[str(plain_admin.pk)] is False
+
+    response = session_client.get(_member_url(workspace, plain_admin))
+    assert response.status_code == status.HTTP_200_OK
+    assert response.data["is_super_admin"] is False
