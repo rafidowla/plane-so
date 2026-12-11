@@ -25,6 +25,8 @@ export * from "./inbox";
 export * from "./label-activity-chip";
 // FORK: move-work-item (PSR-91)
 export * from "./project-move";
+// FORK: PSR-138
+export * from "./time-request";
 
 // helpers
 export * from "./helpers/activity-block";

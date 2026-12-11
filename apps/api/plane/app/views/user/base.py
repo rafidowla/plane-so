@@ -51,6 +51,7 @@ from plane.utils.order_queryset import ACTIVITY_ORDER_BY_ALLOWLIST, sanitize_ord
 from plane.authentication.utils.host import user_ip
 from plane.bgtasks.user_deactivation_email_task import user_deactivation_email
 from plane.utils.host import base_host
+from plane.utils.time_tracking.visibility import exclude_time_request_activity  # FORK: PSR-138
 from plane.bgtasks.user_email_update_task import send_email_update_magic_code, send_email_update_confirmation
 from plane.authentication.rate_limit import AuthenticationThrottle, EmailVerificationThrottle
 from plane.authentication.provider.credentials.magic_code import MagicCodeProvider
@@ -432,6 +433,7 @@ class UserActivityEndpoint(BaseAPIView, BasePaginator):
         queryset = IssueActivity.objects.filter(
             _visible_issues_q(request.user, prefix="issue__"), actor=request.user
         ).select_related("actor", "workspace", "issue", "project")
+        queryset = exclude_time_request_activity(queryset, request.user.id)  # FORK: PSR-138
 
         return self.paginate(
             order_by=sanitize_order_by(

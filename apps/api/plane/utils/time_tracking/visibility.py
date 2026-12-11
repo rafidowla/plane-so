@@ -12,7 +12,7 @@ who is not in a project sees that project's time as "private project" /
 """
 
 # Django imports
-from django.db.models import Exists, OuterRef
+from django.db.models import Exists, OuterRef, Q
 
 # Module imports
 from plane.app.permissions import ROLE
@@ -35,4 +35,20 @@ def can_see_project(user_id, project_ref="project_id"):
         ProjectMember.objects.filter(
             project_id=OuterRef(project_ref), member_id=user_id, is_active=True, role__gte=ROLE.MEMBER.value
         )
+    )
+
+
+# FORK: PSR-138 — ``IssueActivity.field`` of the rows written for missing-time requests.
+TIME_REQUEST_ACTIVITY_FIELD = "time_entry_request"
+
+
+def exclude_time_request_activity(queryset, user_id):
+    """Drop the time-request activity rows of projects ``user_id`` may not see time content in.
+
+    The rows name who requested / reviewed time, which guests never see (docs/time-tracking-and-migration.md),
+    so only an active Admin/Member of the row's own project keeps them. Every other row is untouched. Apply to
+    every ``IssueActivity`` queryset that is returned to a user.
+    """
+    return queryset.exclude(
+        Q(field=TIME_REQUEST_ACTIVITY_FIELD) & ~Q(project_id__in=content_member_projects(user_id))
     )

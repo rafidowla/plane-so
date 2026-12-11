@@ -51,6 +51,7 @@ from plane.utils.constants import RESTRICTED_WORKSPACE_SLUGS
 from plane.license.utils.instance_value import get_configuration_value
 from plane.bgtasks.workspace_seed_task import workspace_seed
 from plane.utils.guest_work_item import guest_active_project_q, guest_visible_issues_q  # FORK: guest-access PSR-119
+from plane.utils.time_tracking.visibility import exclude_time_request_activity  # FORK: PSR-138
 from plane.utils.url import contains_url
 from plane.utils.csv_utils import sanitize_csv_row
 
@@ -489,13 +490,16 @@ class ExportWorkspaceUserActivityEndpoint(BaseAPIView):
         if not request.data.get("date"):
             return Response({"error": "Date is required"}, status=status.HTTP_400_BAD_REQUEST)
 
-        user_activities = IssueActivity.objects.filter(
-            ~Q(field__in=["comment", "vote", "reaction", "draft"]),
-            _visible_issues_q(request.user, prefix="issue__"),
-            workspace__slug=slug,
-            created_at__date=request.data.get("date"),
-            actor_id=user_id,
-        ).select_related("actor", "workspace", "issue", "project")[:10000]
+        user_activities = exclude_time_request_activity(  # FORK: PSR-138
+            IssueActivity.objects.filter(
+                ~Q(field__in=["comment", "vote", "reaction", "draft"]),
+                _visible_issues_q(request.user, prefix="issue__"),
+                workspace__slug=slug,
+                created_at__date=request.data.get("date"),
+                actor_id=user_id,
+            ).select_related("actor", "workspace", "issue", "project"),
+            request.user.id,
+        )[:10000]
 
         header = [
             "Actor name",

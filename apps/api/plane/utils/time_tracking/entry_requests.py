@@ -30,6 +30,7 @@ from django.utils import timezone
 from plane.app.permissions import ROLE
 from plane.db.models import (
     Issue,
+    IssueActivity,
     IssueWorklog,
     Notification,
     Project,
@@ -59,6 +60,7 @@ from plane.utils.time_tracking.entries import (
 from plane.utils.time_tracking.estimate import check_can_log
 from plane.utils.time_tracking.snapshot import issue_snapshot
 from plane.utils.time_tracking.timer import lock_user_timers, resolve_billable_rate
+from plane.utils.time_tracking.visibility import TIME_REQUEST_ACTIVITY_FIELD
 from plane.utils.time_tracking.tz import local_date, total_minutes, workspace_tz
 
 SUBMITTABLE = (
@@ -67,6 +69,10 @@ SUBMITTABLE = (
     TimeEntryRequestType.DELETION,
 )
 SENDER_PREFIX = "in_app:time_tracking:"
+
+# FORK: PSR-138 — the work item's Activity feed records missing-time requests and their decisions
+# (readers hide them from non-members via ``visibility.exclude_time_request_activity``).
+ACTIVITY_FIELD = TIME_REQUEST_ACTIVITY_FIELD
 
 # Types opened by the system *about* the requester (the member is stored as requester, but
 # is the subject of the review, not its author): nobody may withdraw them.
@@ -251,6 +257,42 @@ def _notify(request, receiver_ids, kind, title, triggered_by_id=None):
     transaction.on_commit(send)
 
 
+def _log_activity(request, actor, action):
+    """FORK: PSR-138 — one ``IssueActivity`` row on the request's work item (actor = who did it).
+
+    Missing-time requests only. Written directly inside the caller's transaction (like the
+    work-item move, PSR-91) so the row exists exactly when the state change does. Carries no
+    duration, dates or reason; readers hide these rows from anyone who is not an active role>=15
+    member of the row's project (``exclude_time_request_activity``), so guests never see them.
+    ``old_identifier`` is the requester (differs from the actor on approve/reject) and
+    ``new_identifier`` the request id; ``new_value`` is ``submitted`` / ``approved`` / ``rejected``.
+    """
+    if request.type != TimeEntryRequestType.MISSING_TIME:
+        return None
+    # ``TimeEntryRequest.issue`` has no DB constraint but ``IssueActivity.issue`` does: a hard-deleted
+    # work item must not turn a decision into a 500.
+    if not Issue.all_objects.filter(pk=request.issue_id).exists():
+        return None
+    comments = {
+        "submitted": "requested missing time",
+        "approved": "approved a missing-time request",
+        "rejected": "rejected a missing-time request",
+    }
+    return IssueActivity.objects.create(
+        issue_id=request.issue_id,
+        actor_id=actor.id,
+        verb="created" if action == "submitted" else "updated",
+        field=ACTIVITY_FIELD,
+        new_value=action,
+        old_identifier=request.requester_id,
+        new_identifier=request.id,
+        comment=comments[action],
+        project_id=request.project_id,
+        workspace_id=request.workspace_id,
+        epoch=int(timezone.now().timestamp()),
+    )
+
+
 def _notify_approvers(request, triggered_by_id):
     titles = {
         TimeEntryRequestType.MISSING_TIME: "New missing-time request",
@@ -365,6 +407,7 @@ def submit(workspace_id, actor, data):
             },
         )
         _notify_approvers(req, actor.id)
+        _log_activity(req, actor, "submitted")  # FORK: PSR-138
     return req
 
 
@@ -591,6 +634,7 @@ def approve(workspace_id, actor, request_id, note="", new_ended_at=None):
         role = _close(req, actor, TimeEntryRequestStatus.APPROVED, note)
         _event(req, TimeEntryRequestAction.APPROVED, actor.id, role, note=note)
         _event(req, TimeEntryRequestAction.APPLIED, actor.id, role, payload=applied)
+        _log_activity(req, actor, "approved")  # FORK: PSR-138
         _notify(req, [req.requester_id], "request_approved", "Your time request was approved", actor.id)
     return req
 
@@ -604,6 +648,7 @@ def reject(workspace_id, actor, request_id, note):
             refuse("note_required", "Say why the request is rejected.")
         role = _close(req, actor, TimeEntryRequestStatus.REJECTED, note)
         _event(req, TimeEntryRequestAction.REJECTED, actor.id, role, note=note)
+        _log_activity(req, actor, "rejected")  # FORK: PSR-138
         _reopen_superseded(req)
         _notify(req, [req.requester_id], "request_rejected", "Your time request was rejected", actor.id)
     return req

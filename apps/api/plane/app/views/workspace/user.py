@@ -59,6 +59,7 @@ from plane.utils.grouper import (
     issue_queryset_grouper,
 )
 from plane.utils.guest_work_item import guest_visible_issues_q  # FORK: guest-access PSR-119
+from plane.utils.time_tracking.visibility import exclude_time_request_activity  # FORK: PSR-138
 from plane.utils.issue_filters import issue_filters
 from plane.utils.order_queryset import ACTIVITY_ORDER_BY_ALLOWLIST, order_issue_queryset, sanitize_order_by
 from plane.utils.paginator import GroupedOffsetPaginator, SubGroupedOffsetPaginator
@@ -427,6 +428,7 @@ class WorkspaceUserActivityEndpoint(BaseAPIView):
             project__archived_at__isnull=True,
             actor=user_id,
         ).select_related("actor", "workspace", "issue", "project")
+        queryset = exclude_time_request_activity(queryset, request.user.id)  # FORK: PSR-138
 
         if projects:
             queryset = queryset.filter(project__in=projects)
