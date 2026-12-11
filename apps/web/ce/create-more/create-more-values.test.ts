@@ -59,9 +59,9 @@ describe("getCreateMoreResetValues", () => {
     expect(result.description_html).toBe("<p></p>");
   });
 
-  it("uses the initial description from the modal props when present", () => {
-    expect(getCreateMoreResetValues(submitted, { description_html: "<p>tpl</p>" }, defaults).description_html).toBe(
-      "<p>tpl</p>"
+  it("does not re-save a prefilled description from the modal props", () => {
+    expect(getCreateMoreResetValues(submitted, { description_html: "<p>copied</p>" }, defaults).description_html).toBe(
+      "<p></p>"
     );
   });
 

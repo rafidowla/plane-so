@@ -35,6 +35,7 @@ export const getCreateMoreResetValues = (
     ...initialData,
     ...(kept as Partial<TIssue>),
     name: defaults.name ?? "",
-    description_html: initialData?.description_html ?? "<p></p>",
+    // the editor is cleared too, so a prefilled (copied) description must not be re-saved silently
+    description_html: "<p></p>",
   };
 };

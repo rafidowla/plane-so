@@ -105,15 +105,6 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
   const projectIdFromRouter = getProjectByIdentifier(routerProjectIdentifier)?.id;
   const projectId = data?.project_id ?? routerProjectId?.toString() ?? projectIdFromRouter;
 
-  // FORK: PSR-142 — the pending list belongs to one open modal session. The queue lives in this component, which
-  // stays mounted while the modal is closed, so a parent closing/opening the modal without going through
-  // handleClose must not leave files from an earlier session behind (they made the same file "Already added").
-  // attachmentQueue.clear is stable (useCallback on a stable commit).
-  useEffect(() => {
-    attachmentQueue.clear();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen]);
-
   const fetchIssueDetail = async (issueId: string | undefined) => {
     setDescription(undefined);
     if (!workspaceSlug) return;
@@ -226,19 +217,23 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
    */
   const uploadQueuedAttachments = async (issue: TIssue) => {
     const issueProjectId = issue.project_id;
-    if (attachmentQueue.items.length === 0 || !workspaceSlug || !issueProjectId) return;
-    const { failed } = await attachmentQueue.upload(issue.id, (file) =>
-      createAttachment(workspaceSlug.toString(), issueProjectId, issue.id, file)
-    );
-    if (failed.length > 0) {
-      setToast({
-        type: "error",
-        title: "Attachments not uploaded",
-        message: getFailedUploadsMessage(failed),
-      });
+    try {
+      if (attachmentQueue.items.length === 0 || !workspaceSlug || !issueProjectId) return;
+      const { failed } = await attachmentQueue.upload(issue.id, (file) =>
+        createAttachment(workspaceSlug.toString(), issueProjectId, issue.id, file)
+      );
+      if (failed.length > 0) {
+        setToast({
+          type: "error",
+          title: "Attachments not uploaded",
+          message: getFailedUploadsMessage(failed),
+        });
+      }
+    } finally {
+      // FORK: PSR-139 — with Create more the modal stays open, so the queue must be emptied on every path
+      // (uploaded files are on the work item now; failed ones were reported above)
+      attachmentQueue.clear();
     }
-    // uploaded files are on the work item now; failed ones were reported above
-    attachmentQueue.clear();
   };
 
   // FORK: guest-access (PSR-119) — is the user a project Guest in the given project?

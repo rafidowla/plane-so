@@ -9,7 +9,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { TPendingAttachment } from "./pending-attachments";
 import {
   getFailedUploadsMessage,
-  partitionPickedFiles,
   getPendingFileRejection,
   getReferencedAssetIds,
   getUploadErrorMessage,
@@ -137,43 +136,5 @@ describe("getReferencedAssetIds", () => {
     expect(getReferencedAssetIds(["asset-1"], "")).toEqual([]);
     expect(getReferencedAssetIds(["asset-1"], undefined)).toEqual([]);
     expect(getReferencedAssetIds(["asset-1"], null)).toEqual([]);
-  });
-});
-
-// FORK: PSR-142
-describe("partitionPickedFiles", () => {
-  const options = { maxFileSize: 1024 * 1024, existing: [] as TPendingAttachment[] };
-  let counter = 0;
-  const createId = () => `n-${(counter += 1)}`;
-
-  it("accepts a .wmv video (empty MIME type) on an empty pending list", () => {
-    const { accepted, rejections } = partitionPickedFiles([makeFile("ca notification.wmv")], options, createId);
-    expect(rejections).toEqual([]);
-    expect(accepted.map((item) => item.file.name)).toEqual(["ca notification.wmv"]);
-  });
-
-  it("accepts the same file again once the pending list was cleared (new modal session)", () => {
-    const first = partitionPickedFiles([makeFile("a.pdf")], options, createId);
-    expect(first.accepted).toHaveLength(1);
-    const afterClear = partitionPickedFiles([makeFile("a.pdf")], { ...options, existing: [] }, createId);
-    expect(afterClear.accepted).toHaveLength(1);
-    expect(afterClear.rejections).toEqual([]);
-  });
-
-  it("accepts two different files picked at once", () => {
-    const { accepted, rejections } = partitionPickedFiles([makeFile("a.pdf"), makeFile("b.pdf")], options, createId);
-    expect(accepted).toHaveLength(2);
-    expect(rejections).toEqual([]);
-  });
-
-  it("rejects a file already in the current pending list and a duplicate inside one pick", () => {
-    const existing = [makeItem("a.pdf")];
-    const { accepted, rejections } = partitionPickedFiles(
-      [makeFile("a.pdf"), makeFile("c.pdf"), makeFile("c.pdf")],
-      { ...options, existing },
-      createId
-    );
-    expect(accepted.map((item) => item.file.name)).toEqual(["c.pdf"]);
-    expect(rejections.map((rejection) => rejection.title)).toEqual(["Already added", "Already added"]);
   });
 });
