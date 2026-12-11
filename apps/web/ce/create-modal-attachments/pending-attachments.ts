@@ -63,6 +63,30 @@ export const getPendingFileRejection = (
   return null;
 };
 
+/**
+ * FORK: PSR-142 — decide which of the picked files join the pending list of the modal that is
+ * open right now. The duplicate guard only looks at `existing` (this modal's current pending
+ * list, plus files accepted earlier in the same pick), never at anything attached to a work
+ * item or picked in an earlier modal session. Pure so it can be tested without React.
+ */
+export const partitionPickedFiles = (
+  files: readonly File[],
+  options: { maxFileSize: number; existing: readonly TPendingAttachment[] },
+  createId: () => string
+): { accepted: TPendingAttachment[]; rejections: TPendingFileRejection[] } => {
+  const accepted: TPendingAttachment[] = [];
+  const rejections: TPendingFileRejection[] = [];
+  for (const file of files) {
+    const rejection = getPendingFileRejection(file, {
+      maxFileSize: options.maxFileSize,
+      existing: [...options.existing, ...accepted],
+    });
+    if (rejection) rejections.push(rejection);
+    else accepted.push({ id: createId(), file, status: "queued" });
+  }
+  return { accepted, rejections };
+};
+
 export type TPendingUploadSummary = {
   succeeded: TPendingAttachment[];
   failed: TPendingAttachment[];

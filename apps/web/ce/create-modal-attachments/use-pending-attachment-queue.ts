@@ -9,7 +9,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { setToast } from "@plane/blocks/toast";
 import { useFileSize } from "@/hooks/use-file-size";
 import type { TPendingAttachment, TPendingAttachmentStatus, TPendingUploadSummary } from "./pending-attachments";
-import { getPendingFileRejection, uploadPendingAttachments } from "./pending-attachments";
+import { partitionPickedFiles, uploadPendingAttachments } from "./pending-attachments";
 
 export type TPendingAttachmentQueue = {
   items: TPendingAttachment[];
@@ -46,19 +46,14 @@ export const usePendingAttachmentQueue = (): TPendingAttachmentQueue => {
 
   const addFiles = useCallback(
     (files: File[]) => {
-      const accepted: TPendingAttachment[] = [];
-      for (const file of files) {
-        const rejection = getPendingFileRejection(file, {
-          maxFileSize,
-          existing: [...itemsRef.current, ...accepted],
-        });
-        if (rejection) {
-          setToast({ type: "error", title: rejection.title, message: rejection.message });
-          continue;
-        }
+      // FORK: PSR-142 — duplicates are checked against this modal's current pending list only
+      const { accepted, rejections } = partitionPickedFiles(files, { maxFileSize, existing: itemsRef.current }, () => {
         pendingIdCounter += 1;
-        accepted.push({ id: `pending-attachment-${pendingIdCounter}`, file, status: "queued" });
-      }
+        return `pending-attachment-${pendingIdCounter}`;
+      });
+      rejections.forEach((rejection) =>
+        setToast({ type: "error", title: rejection.title, message: rejection.message })
+      );
       if (accepted.length > 0) commit((prev) => [...prev, ...accepted]);
     },
     [commit, maxFileSize]

@@ -105,6 +105,15 @@ export const CreateUpdateIssueModalBase = observer(function CreateUpdateIssueMod
   const projectIdFromRouter = getProjectByIdentifier(routerProjectIdentifier)?.id;
   const projectId = data?.project_id ?? routerProjectId?.toString() ?? projectIdFromRouter;
 
+  // FORK: PSR-142 — the pending list belongs to one open modal session. The queue lives in this component, which
+  // stays mounted while the modal is closed, so a parent closing/opening the modal without going through
+  // handleClose must not leave files from an earlier session behind (they made the same file "Already added").
+  // attachmentQueue.clear is stable (useCallback on a stable commit).
+  useEffect(() => {
+    attachmentQueue.clear();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+
   const fetchIssueDetail = async (issueId: string | undefined) => {
     setDescription(undefined);
     if (!workspaceSlug) return;
