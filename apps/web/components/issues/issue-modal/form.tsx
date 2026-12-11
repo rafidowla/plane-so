@@ -59,6 +59,8 @@ import { TaskTypeHeaderSelect } from "@/plane-web/custom-properties";
 // FORK: create-modal-attachments (PSR-88)
 import { PendingAttachmentsField } from "@/plane-web/create-modal-attachments";
 import type { TPendingAttachmentQueue } from "@/plane-web/create-modal-attachments";
+// FORK: PSR-139
+import { getCreateMoreResetValues } from "@/plane-web/create-more/create-more-values";
 // FORK: guest-access (PSR-119)
 import { useGuestWorkItemAccess } from "@/plane-web/guest-access";
 // FORK: draft-project-change (PSR-92)
@@ -294,6 +296,8 @@ export const IssueFormRoot = observer(function IssueFormRoot(props: IssueFormPro
     // this condition helps to move the issues from draft to project issues
     if (formData.hasOwnProperty("is_draft")) submitData.is_draft = formData.is_draft;
 
+    // FORK: PSR-139 — snapshot before onSubmit: the parent re-renders with new `data` while saving
+    const createMoreValues = !data?.id && isCreateMoreToggleEnabled ? getValues() : undefined;
     await onSubmit(submitData, is_draft_issue)
       .then(() => {
         setGptAssistantModal(false);
@@ -305,11 +309,15 @@ export const IssueFormRoot = observer(function IssueFormRoot(props: IssueFormPro
           });
         } else {
           reset({
-            ...DEFAULT_WORK_ITEM_FORM_VALUES,
-            ...(isCreateMoreToggleEnabled ? { ...data } : {}),
-            project_id: getValues<"project_id">("project_id"),
-            type_id: getValues<"type_id">("type_id"),
-            description_html: data?.description_html ?? "<p></p>",
+            ...(createMoreValues
+              ? // FORK: PSR-139 — keep the chosen properties, clear only title and description
+                getCreateMoreResetValues(createMoreValues, data, DEFAULT_WORK_ITEM_FORM_VALUES)
+              : {
+                  ...DEFAULT_WORK_ITEM_FORM_VALUES,
+                  project_id: getValues<"project_id">("project_id"),
+                  type_id: getValues<"type_id">("type_id"),
+                  description_html: data?.description_html ?? "<p></p>",
+                }),
           });
           editorRef?.current?.clearEditor();
         }
