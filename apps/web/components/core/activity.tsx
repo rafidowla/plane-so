@@ -753,7 +753,7 @@ const activityDetails: {
   // FORK: PSR-138 — missing-time request submitted / approved / rejected (the requester's name is not looked up here)
   [TIME_REQUEST_ACTIVITY_FIELD]: {
     message: (activity, showIssue) => {
-      const text = timeRequestActivityText(activity.new_value, undefined, false);
+      const text = timeRequestActivityText(activity.new_value ?? undefined, undefined, false);
       if (!text) return <></>;
       return (
         <>
