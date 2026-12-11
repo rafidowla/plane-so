@@ -262,7 +262,8 @@ def _log_activity(request, actor, action):
 
     Missing-time requests only. Written directly inside the caller's transaction (like the
     work-item move, PSR-91) so the row exists exactly when the state change does. Carries no
-    duration, dates or reason — the feed is visible to everyone who can see the work item.
+    duration, dates or reason; readers hide these rows from anyone who is not an active role>=15
+    member of the row's project (``exclude_time_request_activity``), so guests never see them.
     ``old_identifier`` is the requester (differs from the actor on approve/reject) and
     ``new_identifier`` the request id; ``new_value`` is ``submitted`` / ``approved`` / ``rejected``.
     """
