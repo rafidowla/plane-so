@@ -10,6 +10,8 @@ import { getValidKeysFromObject } from "@plane/utils";
 // hooks
 import { useIssueDetail } from "@/hooks/store/use-issue-detail";
 import { useTimeLineRelationOptions } from "@/components/relations";
+// FORK: PSR-138
+import { TIME_REQUEST_ACTIVITY_FIELD } from "@/plane-web/components/time/requests/request-activity";
 // local components
 import {
   IssueDefaultActivity,
@@ -31,6 +33,7 @@ import {
   IssueArchivedAtActivity,
   IssueInboxActivity,
   IssueProjectMoveActivity, // FORK: move-work-item (PSR-91)
+  IssueTimeRequestActivity, // FORK: PSR-138
 } from "./actions";
 
 type TIssueActivityItem = {
@@ -95,6 +98,9 @@ export const IssueActivityItem = observer(function IssueActivityItem(props: TIss
     // FORK: move-work-item (PSR-91)
     case "project":
       return <IssueProjectMoveActivity {...componentDefaultProps} />;
+    // FORK: PSR-138
+    case TIME_REQUEST_ACTIVITY_FIELD:
+      return <IssueTimeRequestActivity {...componentDefaultProps} />;
     default:
       return null;
   }
