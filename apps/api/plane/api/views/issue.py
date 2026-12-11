@@ -85,6 +85,7 @@ from plane.db.models import (
 )
 from plane.settings.storage import S3Storage
 from plane.utils.path_validator import sanitize_filename
+from plane.utils.time_tracking.visibility import exclude_time_request_activity  # FORK: PSR-138
 from plane.utils.order_queryset import (
     ACTIVITY_ORDER_BY_ALLOWLIST,
     ISSUE_ORDER_BY_ALLOWLIST,
@@ -2000,6 +2001,7 @@ class IssueActivityListAPIEndpoint(BaseAPIView):
         ).order_by(
             sanitize_order_by(request.GET.get("order_by", "created_at"), ACTIVITY_ORDER_BY_ALLOWLIST, "created_at")
         )
+        issue_activities = exclude_time_request_activity(issue_activities, request.user.id)  # FORK: PSR-138
 
         return self.paginate(
             request=request,
@@ -2053,7 +2055,7 @@ class IssueActivityDetailAPIEndpoint(BaseAPIView):
             raise Issue.DoesNotExist()
 
         issue_activity = (
-            (
+            exclude_time_request_activity(  # FORK: PSR-138
                 IssueActivity.objects.filter(issue_id=issue_id, workspace__slug=slug, project_id=project_id, id=pk)
                 .filter(
                     ~Q(field__in=["comment", "vote", "reaction", "draft"]),
@@ -2061,7 +2063,8 @@ class IssueActivityDetailAPIEndpoint(BaseAPIView):
                     project__project_projectmember__is_active=True,
                 )
                 .filter(project__archived_at__isnull=True)
-                .select_related("actor", "workspace", "issue", "project")
+                .select_related("actor", "workspace", "issue", "project"),
+                request.user.id,
             )
             .order_by(
                 sanitize_order_by(request.GET.get("order_by", "created_at"), ACTIVITY_ORDER_BY_ALLOWLIST, "created_at")

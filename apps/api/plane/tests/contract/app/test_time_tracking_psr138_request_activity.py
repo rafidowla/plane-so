@@ -4,10 +4,15 @@
 
 """FORK: PSR-138 — missing-time requests and their decisions show up in the work item's Activity."""
 
-import pytest
-from freezegun import freeze_time
+from unittest import mock
 
-from plane.db.models import IssueActivity
+import pytest
+from django.db import connection
+from freezegun import freeze_time
+from rest_framework.test import APIClient
+
+from plane.db.models import APIToken, Issue, IssueActivity, Project, TimeEntryRequest
+from plane.utils.time_tracking import entry_requests
 
 from . import time_tracking_s3_support as support
 from .time_tracking_s3_support import (  # noqa: F401 (_load_urlconf is an autouse fixture)
@@ -17,6 +22,7 @@ from .time_tracking_s3_support import (  # noqa: F401 (_load_urlconf is an autou
     client_for,
     entry,
     iso,
+    make_issue,
     missing,
     submit,
     utc,
@@ -51,7 +57,8 @@ class TestRequestActivity:
         assert str(row.new_identifier) == r["id"] and row.old_identifier == s3["member"].id
         assert row.project_id == s3["p"].id and row.workspace_id == s3["workspace"].id
         # No duration, dates or reason in the feed.
-        assert "forgot" not in row.comment and "2026" not in row.comment
+        assert row.comment == "requested missing time"
+        assert row.old_value is None and row.field == FIELD
 
     def test_approve_logs_activity_by_the_approver(self, s3, event_guard):
         r = _missing(s3)
@@ -61,6 +68,8 @@ class TestRequestActivity:
         assert (submitted.new_value, submitted.actor_id) == ("submitted", s3["member"].id)
         assert (approved.verb, approved.new_value, approved.actor_id) == ("updated", "approved", s3["pa"].id)
         assert approved.old_identifier == s3["member"].id and str(approved.new_identifier) == r["id"]
+        assert (submitted.comment, approved.comment) == ("requested missing time", "approved a missing-time request")
+        assert approved.old_value is None
 
     def test_reject_logs_activity_by_the_approver(self, s3, event_guard):
         r = _missing(s3)
@@ -69,6 +78,7 @@ class TestRequestActivity:
         _, rejected = _rows(s3)
         assert (rejected.verb, rejected.new_value, rejected.actor_id) == ("updated", "rejected", s3["pa"].id)
         assert rejected.old_identifier == s3["member"].id
+        assert rejected.comment == "rejected a missing-time request" and rejected.old_value is None
 
     def test_failed_approval_logs_nothing(self, s3, event_guard):
         r = _missing(s3)
@@ -120,3 +130,120 @@ class TestRequestActivity:
             ("submitted", str(s3["member"].id)),
             ("approved", str(s3["pa"].id)),
         ]
+
+
+class TestApproveTwiceAndRollback:
+    def test_second_approval_is_refused_and_logs_nothing_more(self, s3, event_guard):
+        r = _missing(s3)
+        with freeze_time(NOW):
+            assert act(client_for(s3["pa"]), s3, r["id"], "approve").status_code == 200
+            assert act(client_for(s3["pa"]), s3, r["id"], "approve").status_code == 409
+        assert [row.new_value for row in _rows(s3)] == ["submitted", "approved"]
+        assert len([row for row in _rows(s3) if row.new_value == "approved"]) == 1
+
+    def test_activity_rolls_back_with_the_decision(self, s3, event_guard):
+        r = _missing(s3)
+        client = client_for(s3["pa"])
+        client.raise_request_exception = False
+        with freeze_time(NOW), mock.patch.object(entry_requests, "_notify", side_effect=RuntimeError("boom")):
+            resp = act(client, s3, r["id"], "approve")
+        assert resp.status_code == 500
+        assert [row.new_value for row in _rows(s3)] == ["submitted"]
+        assert TimeEntryRequest.objects.get(pk=r["id"]).status == "pending"
+
+    def test_reject_still_works_when_the_work_item_is_hard_deleted(self, s3, event_guard):
+        r = _missing(s3)
+        # Hard delete (the request's issue FK has no DB constraint, the activity's does).
+        IssueActivity.all_objects.filter(issue=s3["issue"]).delete()
+        Issue.all_objects.filter(pk=s3["issue"].id).delete()
+        with freeze_time(NOW):
+            resp = act(client_for(s3["pa"]), s3, r["id"], "reject", note="gone")
+        assert resp.status_code == 200, resp.content
+        assert TimeEntryRequest.objects.get(pk=r["id"]).status == "rejected"
+        assert IssueActivity.objects.filter(field=FIELD).count() == 0
+        connection.check_constraints()  # deferred FKs: no activity row may point at the deleted item
+
+
+# ---------------------------------------------------------------------------
+# Visibility: guests never see who requested / reviewed time
+# ---------------------------------------------------------------------------
+
+
+def _decided(s3, issue):
+    """A submitted + approved request on ``issue`` -> two feed rows."""
+    with freeze_time(NOW):
+        r = missing(client_for(s3["member"]), s3, utc(2026, 6, 22, 3, 0), utc(2026, 6, 22, 5, 0), issue=issue).json()
+        assert act(client_for(s3["pa"]), s3, r["id"], "approve").status_code == 200
+    assert IssueActivity.objects.filter(issue=issue, field=FIELD).count() == 2
+
+
+def _api_client(user):
+    token = APIToken.objects.create(user=user, label="psr138")
+    client = APIClient()
+    client.credentials(HTTP_X_API_KEY=token.token)
+    return client
+
+
+def _readers(s3, issue, user, include_v1=True):
+    """Every endpoint that returns IssueActivity rows -> the ``field`` values the user gets back."""
+    slug, pid = s3["slug"], s3["p"].id
+    out = {}
+    web = client_for(user)
+    r = web.get(f"/api/workspaces/{slug}/projects/{pid}/issues/{issue.id}/history/")
+    out["history"] = (r.status_code, [a.get("field") for a in r.json()] if r.status_code == 200 else [])
+    r = web.get(f"/api/workspaces/{slug}/user-activity/{s3['pa'].id}/", {"per_page": 100})
+    out["profile"] = (r.status_code, [a["field"] for a in r.json()["results"]] if r.status_code == 200 else [])
+    r = web.post(
+        f"/api/workspaces/{slug}/user-activity/{s3['pa'].id}/export/", {"date": NOW.date().isoformat()}, format="json"
+    )
+    out["export"] = (r.status_code, r.content.decode().count(FIELD) if r.status_code == 200 else 0)
+    if include_v1:
+        v1 = _api_client(user)
+        base = f"/api/v1/workspaces/{slug}/projects/{pid}/issues/{issue.id}/activities/"
+        r = v1.get(base)
+        rows = r.json()["results"] if r.status_code == 200 else []
+        out["v1_list"] = (r.status_code, [a["field"] for a in rows])
+        # detail of each time-request row (looked up as a member would)
+        ids = [str(a.id) for a in IssueActivity.objects.filter(issue=issue, field=FIELD)]
+        out["v1_detail"] = [v1.get(f"{base}{i}/").status_code for i in ids]
+    return out
+
+
+class TestGuestsNeverSeeTimeRequestRows:
+    def test_member_sees_the_rows_everywhere(self, s3, event_guard):
+        _decided(s3, s3["issue"])
+        seen = _readers(s3, s3["issue"], s3["member2"])
+        assert seen["history"][1].count(FIELD) == 2
+        assert seen["v1_list"][1].count(FIELD) == 2
+        assert seen["v1_detail"] == [200, 200]
+        assert seen["profile"][1].count(FIELD) >= 1  # pa's approval
+        assert seen["export"][1] >= 1
+
+    def test_guest_who_created_the_item_gets_none(self, s3, event_guard):
+        own = make_issue(s3["p"], s3["issue"].state, "Guest's item", s3["guest"], assignees=[s3["member"]])
+        _decided(s3, own)
+        seen = _readers(s3, own, s3["guest"])
+        assert seen["history"][0] == 200 and FIELD not in seen["history"][1]
+        assert seen["v1_list"][0] == 200 and FIELD not in seen["v1_list"][1]
+        assert seen["v1_detail"] == [404, 404]
+        assert FIELD not in seen["profile"][1]
+        assert seen["export"][1] == 0
+        assert seen["profile"][0] == 200 and seen["export"][0] == 403  # guests may not export at all
+
+    def test_guest_in_a_view_all_project_gets_none(self, s3, event_guard):
+        Project.objects.filter(pk=s3["p"].id).update(guest_view_all_features=True)
+        _decided(s3, s3["issue"])
+        seen = _readers(s3, s3["issue"], s3["guest"])
+        # The guest can open the work item, just not these rows.
+        assert seen["history"][0] == 200 and FIELD not in seen["history"][1]
+        assert seen["v1_list"][0] == 200 and FIELD not in seen["v1_list"][1]
+        assert seen["v1_detail"] == [404, 404]
+        assert FIELD not in seen["profile"][1]
+        assert seen["export"][1] == 0
+
+    def test_member_of_another_project_does_not_see_them_in_the_profile_feed(self, s3, event_guard):
+        # A user who is a full member of Q but not of P sees pa's feed without P's time-request rows.
+        _decided(s3, s3["issue"])
+        seen = _readers(s3, s3["issue"], s3["pa_q"], include_v1=False)
+        assert seen["profile"][0] == seen["export"][0] == 200
+        assert FIELD not in seen["profile"][1] and seen["export"][1] == 0

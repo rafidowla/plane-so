@@ -20,6 +20,7 @@ from .relation import issue_in_project
 from plane.app.serializers import IssueActivitySerializer, IssueCommentSerializer
 from plane.app.permissions import ProjectEntityPermission, allow_permission, issue_hidden_from_guest, ROLE
 from plane.db.models import IssueActivity, IssueComment, CommentReaction, IntakeIssue
+from plane.utils.time_tracking.visibility import exclude_time_request_activity  # FORK: PSR-138
 
 
 class IssueActivityEndpoint(BaseAPIView):
@@ -58,6 +59,7 @@ class IssueActivityEndpoint(BaseAPIView):
             .filter(**filters)
             .select_related("actor", "workspace", "issue", "project")
         ).order_by("created_at")
+        issue_activities = exclude_time_request_activity(issue_activities, request.user.id)  # FORK: PSR-138
         issue_comments = (
             IssueComment.objects.filter(issue_id=issue_id)
             .filter(

@@ -7,6 +7,7 @@
 import { useEffect } from "react";
 import { observer } from "mobx-react";
 import { useParams } from "next/navigation";
+import { Clock } from "lucide-react"; // FORK: PSR-138
 // store hooks
 // icons
 import {
@@ -35,6 +36,11 @@ import { renderFormattedDate, generateWorkItemLink, capitalizeFirstLetter } from
 // helpers
 import { useLabel } from "@/hooks/store/use-label";
 import { usePlatformOS } from "@/hooks/use-platform-os";
+// FORK: PSR-138
+import {
+  TIME_REQUEST_ACTIVITY_FIELD,
+  timeRequestActivityText,
+} from "@/plane-web/components/time/requests/request-activity";
 // types
 
 export function IssueLink({ activity }: { activity: IIssueActivity }) {
@@ -743,6 +749,25 @@ const activityDetails: {
       </>
     ),
     icon: <IntakeOutline className="size-3 text-secondary" aria-hidden="true" />,
+  },
+  // FORK: PSR-138 — missing-time request submitted / approved / rejected (the requester's name is not looked up here)
+  [TIME_REQUEST_ACTIVITY_FIELD]: {
+    message: (activity, showIssue) => {
+      const text = timeRequestActivityText(activity.new_value, undefined, false);
+      if (!text) return <></>;
+      return (
+        <>
+          {text}
+          {showIssue && (
+            <>
+              {" "}
+              on <IssueLink activity={activity} />
+            </>
+          )}
+        </>
+      );
+    },
+    icon: <Clock className="size-3 text-secondary" aria-hidden="true" />,
   },
 };
 

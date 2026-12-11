@@ -60,6 +60,7 @@ from plane.utils.time_tracking.entries import (
 from plane.utils.time_tracking.estimate import check_can_log
 from plane.utils.time_tracking.snapshot import issue_snapshot
 from plane.utils.time_tracking.timer import lock_user_timers, resolve_billable_rate
+from plane.utils.time_tracking.visibility import TIME_REQUEST_ACTIVITY_FIELD
 from plane.utils.time_tracking.tz import local_date, total_minutes, workspace_tz
 
 SUBMITTABLE = (
@@ -69,8 +70,9 @@ SUBMITTABLE = (
 )
 SENDER_PREFIX = "in_app:time_tracking:"
 
-# FORK: PSR-138 — the work item's Activity feed records missing-time requests and their decisions.
-ACTIVITY_FIELD = "time_entry_request"
+# FORK: PSR-138 — the work item's Activity feed records missing-time requests and their decisions
+# (readers hide them from non-members via ``visibility.exclude_time_request_activity``).
+ACTIVITY_FIELD = TIME_REQUEST_ACTIVITY_FIELD
 
 # Types opened by the system *about* the requester (the member is stored as requester, but
 # is the subject of the review, not its author): nobody may withdraw them.
@@ -265,6 +267,10 @@ def _log_activity(request, actor, action):
     ``new_identifier`` the request id; ``new_value`` is ``submitted`` / ``approved`` / ``rejected``.
     """
     if request.type != TimeEntryRequestType.MISSING_TIME:
+        return None
+    # ``TimeEntryRequest.issue`` has no DB constraint but ``IssueActivity.issue`` does: a hard-deleted
+    # work item must not turn a decision into a 500.
+    if not Issue.all_objects.filter(pk=request.issue_id).exists():
         return None
     comments = {
         "submitted": "requested missing time",
