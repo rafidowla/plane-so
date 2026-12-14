@@ -34,7 +34,11 @@ from .issue import (
 )
 
 # FORK: PSR-85 — workspace-wide work item list/count with PQL filtering
-from .work_item_query import WorkspaceWorkItemCountEndpoint, WorkspaceWorkItemListEndpoint
+from .work_item_query import (
+    ArchivedWorkItemListEndpoint,
+    WorkspaceWorkItemCountEndpoint,
+    WorkspaceWorkItemListEndpoint,
+)
 
 # FORK: PSR-83 — dependencies, built-in custom relations and relation definitions for the MCP connector
 from .work_item_relations import (

@@ -45,6 +45,11 @@ def replace_page_content(page_id, description_binary, description_html=None, nam
     live_url = settings.LIVE_URL
     secret_key = settings.LIVE_SERVER_SECRET_KEY
     if not live_url or not secret_key:
+        # Permanent until the deployment is fixed, and the caller only sees a generic 503: say which one.
+        missing = [
+            name for name, value in (("LIVE_BASE_URL", live_url), ("LIVE_SERVER_SECRET_KEY", secret_key)) if not value
+        ]
+        logger.error("Page update refused: %s not set (or not a valid URL) on the API", " and ".join(missing))
         raise PageLiveSyncUnavailable("LIVE_BASE_URL or LIVE_SERVER_SECRET_KEY is not configured")
 
     payload = {

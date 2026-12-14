@@ -12,7 +12,7 @@ page, work-item page and work item type routes this edition answers with a 400 a
 import base64
 import uuid
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
@@ -721,6 +721,21 @@ class TestUpdatePage:
         transaction_task.delay.assert_not_called()
         if failure in ("live_url_unset", "secret_unset"):
             live_post.assert_not_called()
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize("missing", ["LIVE_BASE_URL", "LIVE_SERVER_SECRET_KEY"])
+    def test_missing_live_configuration_is_named_in_the_log(self, api_key_client, world, live_post, settings, missing):
+        page = _opened_in_editor(world.mine_public)
+        setattr(settings, "LIVE_URL" if missing == "LIVE_BASE_URL" else missing, None)
+
+        with patch("plane.utils.page_live_sync.logger") as logger:
+            response = api_key_client.patch(
+                _page_url(world.alp, page.id), {"description_html": "<p>new body</p>"}, format="json"
+            )
+
+        assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        logger.error.assert_called_once()
+        assert logger.error.call_args.args[1] == missing
 
     @pytest.mark.django_db
     def test_live_server_outage_does_not_block_pages_never_opened_in_the_editor(

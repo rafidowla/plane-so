@@ -338,9 +338,14 @@ class IssueListCreateAPIEndpoint(BaseAPIView):
     serializer_class = IssueSerializer
     use_read_replica = True
 
+    # FORK: which work items are listable at all; ArchivedWorkItemListEndpoint overrides it.
+    def get_base_queryset(self):
+        return Issue.issue_objects.all()
+
     def get_queryset(self):
         return (
-            Issue.issue_objects.annotate(
+            self.get_base_queryset()
+            .annotate(
                 sub_issues_count=Issue.issue_objects.filter(
                     guest_visible_issues_q(self.request.user), parent=OuterRef("id")
                 )
@@ -480,7 +485,9 @@ class IssueListCreateAPIEndpoint(BaseAPIView):
         )
 
         # FORK: PSR-85 — scope via get_scope_q() and count only issues matching pql/filters.
-        total_issue_queryset = Issue.issue_objects.filter(self.get_scope_q(), workspace__slug=slug).filter(filter_q)
+        total_issue_queryset = (
+            self.get_base_queryset().filter(self.get_scope_q(), workspace__slug=slug).filter(filter_q)
+        )
 
         # Upstream's restricted-guest filter (own work items only) is applied by the FORK
         # PSR-85 get_scope_q() above, for both the project and the workspace-wide lists.

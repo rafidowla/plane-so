@@ -18,6 +18,7 @@ from plane.api.views import (
     WorkspaceIssueAPIEndpoint,
     IssueSearchEndpoint,
     IssueRelationListCreateAPIEndpoint,
+    ArchivedWorkItemListEndpoint,  # FORK: archived work items for the MCP connector
     WorkspaceWorkItemCountEndpoint,  # FORK: PSR-85
     WorkspaceWorkItemListEndpoint,  # FORK: PSR-85
     WorkItemDependencyListCreateEndpoint,  # FORK: PSR-83
@@ -120,6 +121,12 @@ new_url_patterns = [
         "workspaces/<str:slug>/projects/<uuid:project_id>/work-items/",
         IssueListCreateAPIEndpoint.as_view(http_method_names=["get", "post"]),
         name="work-item-list",
+    ),
+    # FORK: archived work items for the MCP connector (workitem list_archived)
+    path(
+        "workspaces/<str:slug>/projects/<uuid:project_id>/archived-work-items/",
+        ArchivedWorkItemListEndpoint.as_view(http_method_names=["get"]),
+        name="archived-work-item-list",
     ),
     path(
         "workspaces/<str:slug>/projects/<uuid:project_id>/work-items/<uuid:pk>/",

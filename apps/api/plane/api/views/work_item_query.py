@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # See the LICENSE file for details.
 
-"""Workspace-wide work item list and count endpoints (FORK: PSR-85).
+"""Workspace-wide work item list and count endpoints (FORK: PSR-85), and the archived work item list.
 
 Serve the stock Plane MCP connector's ``GET workspaces/{slug}/work-items/`` and
 ``GET workspaces/{slug}/work-items/count/`` calls, filtered by ``?pql=`` /
@@ -20,6 +20,7 @@ from datetime import date
 
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import status
+from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
 
 from plane.api.pql import PQLContext, PQLParamError, compile_request_filters
@@ -27,8 +28,8 @@ from plane.api.serializers import IssueSerializer
 from plane.api.views.base import BaseAPIView
 from plane.api.views.guest_access import visible_issues_q  # FORK: guest-access — moved to guest_access.py
 from plane.api.views.issue import IssueListCreateAPIEndpoint
-from plane.app.permissions import WorkspaceEntityPermission
-from plane.db.models import CycleIssue, Issue, IssueAssignee, IssueLabel, ModuleIssue
+from plane.app.permissions import ROLE, WorkspaceEntityPermission
+from plane.db.models import CycleIssue, Issue, IssueAssignee, IssueLabel, ModuleIssue, ProjectMember, StateGroup
 from plane.utils.openapi import (
     CURSOR_PARAMETER,
     EXPAND_PARAMETER,
@@ -37,6 +38,8 @@ from plane.utils.openapi import (
     INVALID_REQUEST_RESPONSE,
     ORDER_BY_PARAMETER,
     PER_PAGE_PARAMETER,
+    PROJECT_ID_PARAMETER,
+    PROJECT_NOT_FOUND_RESPONSE,
     UNAUTHORIZED_RESPONSE,
     WORKSPACE_NOT_FOUND_RESPONSE,
     WORKSPACE_SLUG_PARAMETER,
@@ -70,10 +73,11 @@ SUPPORTED_GROUPS = (*DIRECT_GROUPS, *THROUGH_GROUPS)
 NONE_KEY = "None"
 
 
-def _filter_q_or_error(request, slug):
+def _filter_q_or_error(request, slug, project_id=None):
     """Return ``(filter_q, None)`` or ``(None, 400 response)``."""
+    context = PQLContext(workspace_slug=slug, user=request.user, project_id=project_id)
     try:
-        return compile_request_filters(request.GET, PQLContext(workspace_slug=slug, user=request.user)), None
+        return compile_request_filters(request.GET, context), None
     except PQLParamError as exc:
         return None, Response(exc.as_response_body(), status=status.HTTP_400_BAD_REQUEST)
 
@@ -143,6 +147,74 @@ class WorkspaceWorkItemListEndpoint(IssueListCreateAPIEndpoint):
     )
     def get(self, request, slug):
         filter_q, error = _filter_q_or_error(request, slug)
+        if error is not None:
+            return error
+        return self.list_work_items(request, filter_q)
+
+
+class ProjectMemberReadPermission(BasePermission):
+    """Active project admins and members. Project guests are refused, even if they are workspace admins."""
+
+    def has_permission(self, request, view):
+        return (
+            not request.user.is_anonymous
+            and ProjectMember.objects.filter(
+                workspace__slug=view.workspace_slug,
+                project_id=view.project_id,
+                member=request.user,
+                role__in=[ROLE.ADMIN.value, ROLE.MEMBER.value],
+                is_active=True,
+            ).exists()
+        )
+
+
+class ArchivedWorkItemListEndpoint(IssueListCreateAPIEndpoint):
+    """Paginated archived work items of a project."""
+
+    permission_classes = [ProjectMemberReadPermission]
+
+    def get_base_queryset(self):
+        # Issue.issue_objects with the archived_at condition inverted.
+        return (
+            Issue.objects.filter(archived_at__isnull=False, project__archived_at__isnull=True)
+            .exclude(state__group=StateGroup.TRIAGE.value)
+            .exclude(is_draft=True)
+        )
+
+    @extend_schema(
+        operation_id="list_archived_work_items",
+        tags=["Work Items"],
+        summary="List archived work items",
+        description=(
+            "Retrieve a paginated list of the archived work items in a project. Supports pql/filters, "
+            "ordering and field selection like the project list."
+        ),
+        parameters=[
+            WORKSPACE_SLUG_PARAMETER,
+            PROJECT_ID_PARAMETER,
+            CURSOR_PARAMETER,
+            PER_PAGE_PARAMETER,
+            ORDER_BY_PARAMETER,
+            FIELDS_PARAMETER,
+            EXPAND_PARAMETER,
+            PQL_PARAMETER,
+            FILTERS_PARAMETER,
+        ],
+        responses={
+            200: create_paginated_response(
+                IssueSerializer,
+                "PaginatedArchivedWorkItemResponse",
+                "Paginated list of archived work items",
+                "Paginated Archived Work Items",
+            ),
+            400: INVALID_REQUEST_RESPONSE,
+            401: UNAUTHORIZED_RESPONSE,
+            403: FORBIDDEN_RESPONSE,
+            404: PROJECT_NOT_FOUND_RESPONSE,
+        },
+    )
+    def get(self, request, slug, project_id):
+        filter_q, error = _filter_q_or_error(request, slug, project_id)
         if error is not None:
             return error
         return self.list_work_items(request, filter_q)
