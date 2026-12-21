@@ -15,6 +15,12 @@ import { rootStore } from "@/lib/store-context";
 // services
 import { IssueService } from "@/services/issue";
 
+export type TUpdateIssueOptions = {
+  // FORK: set false for local-only syncs (e.g. a sub-issue count refresh on open) so
+  // `updated_at` is not bumped and "Last updated" ordering does not change.
+  touchUpdatedAt?: boolean;
+};
+
 export type IIssueStore = {
   // observables
   issuesMap: Record<string, TIssue>; // Record defines issue_id as key and TIssue as value
@@ -23,7 +29,7 @@ export type IIssueStore = {
   getIssues(workspaceSlug: string, projectId: string, issueIds: string[]): Promise<TIssue[]>;
   addIssue(issues: TIssue[]): void;
   addIssueIdentifier(issueIdentifier: string, issueId: string): void;
-  updateIssue(issueId: string, issue: Partial<TIssue>): void;
+  updateIssue(issueId: string, issue: Partial<TIssue>, options?: TUpdateIssueOptions): void;
   removeIssue(issueId: string): void;
   // helper methods
   getIssueById(issueId: string): undefined | TIssue;
@@ -105,10 +111,10 @@ export class IssueStore implements IIssueStore {
    * @param {Partial<TIssue>} issue
    * @returns {void}
    */
-  updateIssue = (issueId: string, issue: Partial<TIssue>) => {
+  updateIssue = (issueId: string, issue: Partial<TIssue>, options?: TUpdateIssueOptions) => {
     if (!issue || !issueId || !this.issuesMap[issueId]) return;
     runInAction(() => {
-      set(this.issuesMap, [issueId, "updated_at"], getCurrentDateTimeInISO());
+      if (options?.touchUpdatedAt !== false) set(this.issuesMap, [issueId, "updated_at"], getCurrentDateTimeInISO());
       Object.keys(issue).forEach((key) => {
         set(this.issuesMap, [issueId, key], issue[key as keyof TIssue]);
       });

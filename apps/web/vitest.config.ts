@@ -17,7 +17,7 @@ export default defineConfig({
     ],
   },
   test: {
-    include: ["ce/**/*.test.ts", "ce/**/*.test.tsx"],
+    include: ["ce/**/*.test.ts", "ce/**/*.test.tsx", "store/**/*.test.ts"],
     environment: "node",
   },
 });
