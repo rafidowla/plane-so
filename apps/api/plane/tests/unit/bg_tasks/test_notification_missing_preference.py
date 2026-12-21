@@ -13,6 +13,7 @@ import pytest
 from django.core.serializers.json import DjangoJSONEncoder
 
 from plane.app.serializers import IssueActivitySerializer
+from plane.bgtasks.email_notification_task import send_email_notification
 from plane.bgtasks.notification_task import notifications
 from plane.db.models import (
     EmailNotificationLog,
@@ -119,6 +120,29 @@ def _comment(issue, actor, html):
     )
 
 
+def _describe(issue, actor, html):
+    activity = IssueActivity.objects.create(
+        issue=issue,
+        project=issue.project,
+        workspace=issue.workspace,
+        actor=actor,
+        verb="updated",
+        field="description",
+        comment="updated the description to",
+        new_value=html,
+    )
+    notifications(
+        type="issue.activity.updated",
+        issue_id=str(issue.id),
+        project_id=str(issue.project_id),
+        actor_id=str(actor.id),
+        subscriber=False,
+        issue_activities_created=json.dumps(IssueActivitySerializer([activity], many=True).data, cls=DjangoJSONEncoder),
+        requested_data=json.dumps({"description_html": html}),
+        current_instance=json.dumps({"description_html": "<p></p>"}),
+    )
+
+
 def _subscribe(issue, user):
     IssueSubscriber.objects.create(issue=issue, project=issue.project, workspace=issue.workspace, subscriber=user)
 
@@ -153,9 +177,67 @@ def test_bot_subscriber_without_preference_does_not_block_mention(request, issue
 
     assert _has_notification(mentioned, issue)
     assert _has_email(mentioned, issue)
-    # The bot is treated as having the default preferences, and no preference row is created for it
-    assert _has_notification(bot, issue)
+    # Bots never become recipients, and no preference row is created for them
+    assert not _has_notification(bot, issue)
+    assert not _has_email(bot, issue)
     assert not UserNotificationPreference.all_objects.filter(user=bot).exists()
+
+
+@pytest.mark.parametrize("issue_fixture", ["parent_issue", "sub_issue"])
+def test_bot_with_preference_row_is_still_not_notified(request, issue_fixture, make_member, create_user):
+    issue = request.getfixturevalue(issue_fixture)
+    bot = make_member(is_bot=True, with_preference=True)
+    _subscribe(issue, bot)
+
+    _comment(issue, create_user, f"<p>{_mention(bot)}</p>")
+
+    assert not _has_notification(bot, issue)
+    assert not _has_email(bot, issue)
+
+
+def test_bot_is_not_notified_of_description_mention(parent_issue, make_member, create_user):
+    bot = make_member(is_bot=True, with_preference=False)
+    mentioned = make_member()
+
+    _describe(parent_issue, create_user, f"<p>{_mention(bot, mentioned)}</p>")
+
+    assert not _has_notification(bot, parent_issue)
+    assert not _has_email(bot, parent_issue)
+    assert _has_notification(mentioned, parent_issue)
+    assert _has_email(mentioned, parent_issue)
+
+
+def test_description_mention_without_preference_row_is_notified_and_emailed(parent_issue, make_member, create_user):
+    mentioned = make_member(with_preference=False)
+
+    _describe(parent_issue, create_user, f"<p>{_mention(mentioned)}</p>")
+
+    assert _has_notification(mentioned, parent_issue)
+    # Model defaults have mention emails on
+    assert _has_email(mentioned, parent_issue)
+    assert not UserNotificationPreference.all_objects.filter(user=mentioned).exists()
+
+
+PREFERENCE_URL = "/api/users/me/notification-preferences/"
+
+
+def test_user_without_preference_row_can_read_and_opt_out(parent_issue, make_member, create_user, api_client):
+    user = make_member(with_preference=False)
+    api_client.force_authenticate(user=user)
+
+    response = api_client.get(PREFERENCE_URL)
+    assert response.status_code == 200
+    assert response.data["mention"] is True
+    assert response.data["comment"] is True
+
+    response = api_client.patch(PREFERENCE_URL, {"mention": False, "comment": False}, format="json")
+    assert response.status_code == 200
+    assert UserNotificationPreference.objects.filter(user=user, mention=False, comment=False).count() == 1
+
+    # The next notification run respects the opt-out: in-app notification yes, email no
+    _describe(parent_issue, create_user, f"<p>{_mention(user)}</p>")
+    assert _has_notification(user, parent_issue)
+    assert not _has_email(user, parent_issue)
 
 
 @pytest.mark.parametrize("issue_fixture", ["parent_issue", "sub_issue"])
@@ -214,3 +296,26 @@ def test_unexpected_error_is_logged_and_does_not_crash_the_task(sub_issue, make_
     assert log_exception.call_count == 1
     assert isinstance(log_exception.call_args.args[0], RuntimeError)
     assert not _has_notification(mentioned, sub_issue)
+
+
+@pytest.mark.parametrize("kind", ["human", "bot", "inactive"])
+def test_send_email_notification_skips_bot_and_inactive_receivers(kind, parent_issue, make_member):
+    receiver = make_member(is_bot=kind == "bot")
+    if kind == "inactive":
+        User.objects.filter(pk=receiver.pk).update(is_active=False)
+
+    with (
+        patch("plane.bgtasks.email_notification_task.render_to_string", side_effect=RuntimeError("stop")) as render,
+        patch("plane.bgtasks.email_notification_task.log_exception"),
+        patch("plane.bgtasks.email_notification_task.EmailMultiAlternatives") as mail,
+    ):
+        send_email_notification(
+            issue_id=str(parent_issue.id),
+            notification_data={},
+            receiver_id=str(receiver.id),
+            email_notification_ids=[uuid4()],
+        )
+
+    mail.assert_not_called()
+    # Only a human who is active gets as far as building the email
+    assert render.called == (kind == "human")

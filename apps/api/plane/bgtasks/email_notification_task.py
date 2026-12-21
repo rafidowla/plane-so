@@ -199,6 +199,10 @@ def send_email_notification(issue_id, notification_data, receiver_id, email_noti
             ) = get_email_configuration()
 
             receiver = User.objects.get(pk=receiver_id)
+            # Defence in depth: never email bots or deactivated users, whatever created the log row
+            if receiver.is_bot or not receiver.is_active:
+                release_lock(lock_id=lock_id)
+                return
             issue = Issue.objects.get(pk=issue_id)
             template_data = []
             total_changes = 0
