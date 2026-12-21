@@ -22,6 +22,14 @@ describe("isMigrationUpdatePayload", () => {
   it("is false without the flag", () => {
     expect(isMigrationUpdatePayload({ description_html: "<p>x</p>" })).toBe(false);
   });
+  it("is false when description_json or description_binary ride along", () => {
+    expect(
+      isMigrationUpdatePayload({ description_html: "<p>x</p>", description_json: {}, skip_activity: "true" })
+    ).toBe(false);
+    expect(
+      isMigrationUpdatePayload({ description_html: "<p>x</p>", description_binary: "AA==", skip_activity: "true" })
+    ).toBe(false);
+  });
   it("is false when anything other than the description is sent", () => {
     expect(isMigrationUpdatePayload({ description_html: "<p>x</p>", name: "y", skip_activity: "true" })).toBe(false);
     expect(isMigrationUpdatePayload({ name: "y", skip_activity: "true" })).toBe(false);

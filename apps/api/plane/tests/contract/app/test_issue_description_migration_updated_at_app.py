@@ -18,6 +18,7 @@ from rest_framework import status
 from rest_framework.test import APIClient
 
 from plane.db.models import Issue, Project, ProjectMember, User, WorkspaceMember
+from plane.utils.html_processor import strip_tags
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +60,20 @@ def url(issue):
     return f"/api/workspaces/{issue.workspace.slug}/projects/{issue.project_id}/issues/{issue.id}/"
 
 
-MIGRATED_HTML = '<p id="blk-1" data-block-id="blk-1">Written by MCP</p>'
+# What the editor sends back after it adds its block IDs and default classes to "<p>Written by MCP</p>".
+MIGRATED_HTML = '<p class="editor-paragraph-block" data-id="blk-1">Written by MCP</p>'
+
+
+def set_description(issue, html):
+    """Store ``html`` as the item's description the way an API/MCP write does, with an old timestamp."""
+    Issue.objects.filter(pk=issue.pk).update(
+        description_html=html, description_stripped=strip_tags(html) if html else None, updated_at=OLD_UPDATED_AT
+    )
+    return Issue.objects.get(pk=issue.pk)
+
+
+def migrate(client, issue, html, **extra):
+    return client.patch(url(issue), {"description_html": html, "skip_activity": "true", **extra}, format="json")
 
 
 @pytest.mark.contract
@@ -105,6 +119,104 @@ class TestDescriptionMigrationUpdatedAt:
 
     def test_flag_only_name_edit_bumps_updated_at(self, member_client, issue):
         response = member_client.patch(url(issue), {"name": "Renamed", "skip_activity": "true"}, format="json")
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
+        issue.refresh_from_db()
+        assert issue.updated_at > OLD_UPDATED_AT
+
+    def test_multi_paragraph_with_newlines_between_blocks_is_a_migration(self, member_client, issue):
+        issue = set_description(
+            issue, "<h2>Plan</h2>\n<p>First</p>\n<p>Second</p>\n<ul>\n<li>one</li>\n<li>two</li>\n</ul>"
+        )
+        migrated = (
+            '<h2 class="editor-heading-block" data-id="a">Plan</h2>'
+            '<p class="editor-paragraph-block" data-id="b">First</p>'
+            '<p class="editor-paragraph-block" data-id="c">Second</p>'
+            '<ul class="list-disc pl-7 space-y-(--list-spacing-y)" data-id="d">'
+            '<li class="not-prose space-y-2" data-id="e"><p class="editor-paragraph-block" data-id="f">one</p></li>'
+            '<li class="not-prose space-y-2" data-id="g"><p class="editor-paragraph-block" data-id="h">two</p></li>'
+            "</ul>"
+        )
+
+        response = migrate(member_client, issue, migrated)
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
+        issue.refresh_from_db()
+        assert issue.updated_at == OLD_UPDATED_AT
+        assert 'data-id="h"' in issue.description_html
+
+    def test_entities_are_a_migration(self, member_client, issue):
+        issue = set_description(issue, "<p>Tom &amp; Jerry&nbsp;&lt;3</p>")
+
+        response = migrate(
+            member_client, issue, '<p class="editor-paragraph-block" data-id="x">Tom &amp; Jerry&nbsp;&lt;3</p>'
+        )
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
+        issue.refresh_from_db()
+        assert issue.updated_at == OLD_UPDATED_AT
+        assert issue.description_stripped == "Tom & Jerry\xa0<3"
+
+    def test_link_with_editor_defaults_is_a_migration(self, member_client, issue):
+        issue = set_description(issue, '<p>See <a href="https://example.com/a">the doc</a></p>')
+
+        response = migrate(
+            member_client,
+            issue,
+            '<p class="editor-paragraph-block" data-id="x">See <a target="_blank" rel="noopener noreferrer nofollow" '
+            'class="text-accent-secondary underline" href="https://example.com/a">the doc</a></p>',
+        )
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
+        issue.refresh_from_db()
+        assert issue.updated_at == OLD_UPDATED_AT
+
+    def test_changed_link_href_with_same_text_bumps_updated_at(self, member_client, issue):
+        issue = set_description(issue, '<p>See <a href="https://example.com/a">the doc</a></p>')
+
+        response = migrate(member_client, issue, '<p>See <a href="https://evil.example.net/a">the doc</a></p>')
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
+        issue.refresh_from_db()
+        assert issue.updated_at > OLD_UPDATED_AT
+        assert "evil.example.net" in issue.description_html
+
+    def test_changed_mention_target_bumps_updated_at(self, member_client, issue):
+        old = (
+            '<p>Hi <mention-component entity_identifier="11111111-1111-1111-1111-111111111111" '
+            'entity_name="user_mention" id="m1"></mention-component></p>'
+        )
+        new = old.replace("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222")
+        issue = set_description(issue, old)
+
+        response = migrate(member_client, issue, new)
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
+        issue.refresh_from_db()
+        assert issue.updated_at > OLD_UPDATED_AT
+        assert "22222222-2222" in issue.description_html
+
+    def test_changed_image_src_bumps_updated_at(self, member_client, issue):
+        issue = set_description(issue, '<p>x</p><img src="https://example.com/a.png">')
+
+        response = migrate(member_client, issue, '<p>x</p><img src="https://example.com/b.png">')
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
+        issue.refresh_from_db()
+        assert issue.updated_at > OLD_UPDATED_AT
+
+    def test_image_added_to_empty_description_bumps_updated_at(self, member_client, issue):
+        issue = set_description(issue, "")
+
+        response = migrate(member_client, issue, '<img src="https://example.com/a.png">')
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
+        issue.refresh_from_db()
+        assert issue.updated_at > OLD_UPDATED_AT
+        assert "a.png" in issue.description_html
+
+    def test_description_json_with_the_flag_takes_the_normal_path(self, member_client, issue):
+        response = migrate(member_client, issue, MIGRATED_HTML, description_json={"type": "doc", "content": []})
 
         assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
         issue.refresh_from_db()
