@@ -190,6 +190,18 @@ def create_mention_notification(project, notification_comment, issue, actor_id, 
     )
 
 
+def get_notification_preference(user_id):
+    """Return the user's notification preference, or the model defaults when there is no row.
+
+    Some users never get a preference row (bot users are skipped by the post_save signal, and rows can
+    be missing for older or imported users). A missing row must not abort the whole notification run, so
+    fall back to an unsaved instance that carries the model defaults. Nothing is written to the database.
+    """
+    return UserNotificationPreference.objects.filter(user_id=user_id).first() or UserNotificationPreference(
+        user_id=user_id
+    )
+
+
 @shared_task
 def notifications(
     type,
@@ -323,7 +335,7 @@ def notifications(
                 else:
                     sender = "in_app:issue_activities:subscribed"
 
-                preference = UserNotificationPreference.objects.get(user_id=subscriber)
+                preference = get_notification_preference(subscriber)
 
                 for issue_activity in issue_activities_created:
                     # If activity done in blocking then blocked by email should not go
@@ -471,7 +483,7 @@ def notifications(
 
             for mention_id in comment_mentions:
                 if mention_id != actor_id and not issue_hidden_from_guest_user(mention_id, project_id, issue_id):
-                    preference = UserNotificationPreference.objects.get(user_id=mention_id)
+                    preference = get_notification_preference(mention_id)
                     for issue_activity in issue_activities_created:
                         notification = create_mention_notification(
                             project=project,
@@ -529,7 +541,7 @@ def notifications(
             # new_mentions stays unfiltered: update_mentions_for_issue still records every mention
             for mention_id in new_mentions:
                 if mention_id != actor_id and not issue_hidden_from_guest_user(mention_id, project_id, issue_id):
-                    preference = UserNotificationPreference.objects.get(user_id=mention_id)
+                    preference = get_notification_preference(mention_id)
                     if (
                         last_activity is not None
                         and last_activity.field == "description"
