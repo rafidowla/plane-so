@@ -33,7 +33,7 @@ test("unplayable video opens in the viewer with a download fallback", async ({ p
     await row.click();
 
     await expect(page.getByText("This video format can't be played in the browser.")).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByRole("button", { name: "Download" }).last()).toBeVisible();
+    await expect(page.getByTestId("video-unsupported").getByRole("button", { name: "Download" })).toBeVisible();
     expect(newTab).toBe(false);
   } finally {
     await deleteIssue(request, project.id, issue.id);

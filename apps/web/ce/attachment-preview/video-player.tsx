@@ -34,7 +34,7 @@ export function AttachmentVideoPlayer({ src, downloadURL }: Props) {
           <button
             type="button"
             className="text-sm flex items-center gap-1.5 rounded-md border border-subtle px-3 py-1.5 text-secondary hover:bg-layer-2"
-            onClick={() => window.open(downloadURL, "_blank")}
+            onClick={() => window.open(downloadURL, "_blank", "noopener,noreferrer")}
           >
             <Download className="size-3.5" />
             Download

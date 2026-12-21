@@ -37,7 +37,7 @@ describe("AttachmentVideoPlayer", () => {
     expect(screen.getByText("This video format can't be played in the browser.")).toBeTruthy();
     expect(container.querySelector("video")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Download" }));
-    expect(open).toHaveBeenCalledWith("/d", "_blank");
+    expect(open).toHaveBeenCalledWith("/d", "_blank", "noopener,noreferrer");
   });
   it("resets when the source changes", () => {
     const { container, rerender } = render(<AttachmentVideoPlayer src="/a.wmv" downloadURL="/d" />);
