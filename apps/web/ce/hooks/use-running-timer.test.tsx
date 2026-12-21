@@ -52,4 +52,32 @@ describe("useRunningTimer polling", () => {
     });
     expect(getRunningTimer.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
+
+  it("stops polling in a hidden tab when no timer is running", async () => {
+    getRunningTimer.mockResolvedValue({});
+    renderHook(() => useRunningTimer("ws"), { wrapper });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    setVisibility("hidden");
+    getRunningTimer.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(TIMER_POLL_MS * 5 + 100);
+    });
+    // at most the one poll that was already scheduled when the tab was hidden
+    expect(getRunningTimer.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+
+  it("keeps polling in a visible tab when no timer is running", async () => {
+    getRunningTimer.mockResolvedValue({});
+    renderHook(() => useRunningTimer("ws"), { wrapper });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    getRunningTimer.mockClear();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(TIMER_POLL_MS * 3 + 100);
+    });
+    expect(getRunningTimer.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
 });
