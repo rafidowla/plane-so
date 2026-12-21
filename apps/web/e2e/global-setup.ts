@@ -17,6 +17,8 @@ const E2E_MEMBER_EMAIL = process.env.E2E_MEMBER_EMAIL ?? "qa-member@plane.test";
 const E2E_OTHER_EMAIL = process.env.E2E_OTHER_EMAIL ?? "qa-other@plane.test";
 // FORK: time-tracking-v2 S6 — a project guest (sees no estimate controls)
 const E2E_GUEST_EMAIL = process.env.E2E_GUEST_EMAIL ?? "qa-guest@plane.test";
+// FORK: PSR-131/133 QA — a workspace member who is only a project guest in project E2E
+const E2E_PROJGUEST_EMAIL = process.env.E2E_PROJGUEST_EMAIL ?? "qa-projguest@plane.test";
 const E2E_PASSWORD = process.env.E2E_PASSWORD ?? "QaTest#2026";
 
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
@@ -58,4 +60,5 @@ export default async function globalSetup(config: FullConfig) {
   await loginAndStore(config, E2E_MEMBER_EMAIL, here(".auth/member.json"));
   await loginAndStore(config, E2E_OTHER_EMAIL, here(".auth/other.json"));
   await loginAndStore(config, E2E_GUEST_EMAIL, here(".auth/guest.json"));
+  await loginAndStore(config, E2E_PROJGUEST_EMAIL, here(".auth/projguest.json"));
 }

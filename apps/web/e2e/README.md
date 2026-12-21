@@ -122,6 +122,23 @@ entry shows in both the week grid and the entries-by-date list; an admin can ope
 member's week read-only; a member sees no person select and can ask for time on a
 past day. Fast (~20 s). The instance needs `is_setup_done` set.
 
+## Project-guest user and local stack notes
+
+The seed adds `qa-projguest@plane.test` (workspace MEMBER, GUEST in project E2E). Global setup logs it in and
+saves `.auth/projguest.json` (override the email with `E2E_PROJGUEST_EMAIL`). It is for guest-permission repros
+(PSR-131, PSR-133).
+
+Running the stack in a second checkout next to another one (host ports 8000/9000 busy):
+
+- Move the API to host port 8001 and MinIO to 9002 with a local compose override. Set
+  `DEV_API_PROXY_TARGET=http://127.0.0.1:8001` for the Vite dev server and `VITE_API_BASE_URL=""` in `apps/web/.env`.
+- Exports upload through boto with `AWS_S3_ENDPOINT_URL=http://localhost:9002` and `USE_MINIO=0`. Inside the
+  containers `localhost:9002` is the container itself, so add a `alpine/socat` sidecar per service
+  (`network_mode: service:api` / `service:worker`, command `TCP-LISTEN:9002,fork,reuseaddr TCP:plane-minio:9000`).
+  The same presigned URL then works from the host and from the worker.
+- Set `AUTHENTICATION_RATE_LIMIT="1000/minute"` in `apps/api/.env` so global setup is not throttled.
+- Use Node 22.23.2 for the dev server (react-router needs >22.22); Node 22.18.0 is fine for git hooks.
+
 ## Adding a flow
 
 Create `apps/web/e2e/<flow>.spec.ts`, use the API helpers in `helpers.ts` to

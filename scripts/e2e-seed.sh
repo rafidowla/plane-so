@@ -49,6 +49,9 @@ member = ensure_user("qa-member@plane.test")
 other = ensure_user("qa-other@plane.test")
 # FORK: time-tracking-v2 S6 — a project guest (no estimate controls)
 guest = ensure_user("qa-guest@plane.test")
+# FORK: PSR-131/133 QA -- a workspace MEMBER (role 15) who is only a project GUEST (role 5) in project E2E,
+# to check what a project guest sees while holding a normal workspace role.
+projguest = ensure_user("qa-projguest@plane.test")
 
 ws, _ = Workspace.objects.get_or_create(
     slug="e2e",
@@ -62,6 +65,7 @@ WorkspaceMember.objects.get_or_create(workspace=ws, member=outsider, defaults={"
 WorkspaceMember.objects.get_or_create(workspace=ws, member=member, defaults={"role": 15, "is_active": True})
 WorkspaceMember.objects.get_or_create(workspace=ws, member=other, defaults={"role": 15, "is_active": True})
 WorkspaceMember.objects.get_or_create(workspace=ws, member=guest, defaults={"role": 5, "is_active": True})
+WorkspaceMember.objects.get_or_create(workspace=ws, member=projguest, defaults={"role": 15, "is_active": True})
 
 project, _ = Project.objects.get_or_create(
     workspace=ws,
@@ -91,6 +95,10 @@ State.objects.get_or_create(
 )
 ProjectMember.objects.get_or_create(
     project=project, workspace=ws, member=guest,
+    defaults={"role": 5, "is_active": True},
+)
+ProjectMember.objects.get_or_create(
+    project=project, workspace=ws, member=projguest,
     defaults={"role": 5, "is_active": True},
 )
 
