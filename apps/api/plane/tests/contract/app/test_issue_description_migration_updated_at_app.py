@@ -222,6 +222,57 @@ class TestDescriptionMigrationUpdatedAt:
         issue.refresh_from_db()
         assert issue.updated_at > OLD_UPDATED_AT
 
+    def test_description_binary_with_the_flag_takes_the_normal_path(self, member_client, issue):
+        response = migrate(member_client, issue, MIGRATED_HTML, description_binary="AAAA")
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
+        issue.refresh_from_db()
+        assert issue.updated_at > OLD_UPDATED_AT
+        assert "blk-1" in issue.description_html
+
+    def test_changed_ruby_text_bumps_updated_at(self, member_client, issue):
+        issue = set_description(issue, "<p><ruby>漢<rt>kan</rt></ruby></p>")
+
+        response = migrate(member_client, issue, '<p data-id="x"><ruby>漢<rt>evil</rt></ruby></p>')
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
+        issue.refresh_from_db()
+        assert issue.updated_at > OLD_UPDATED_AT
+        assert "evil" in issue.description_html
+
+    def test_removed_space_inside_inline_element_bumps_updated_at(self, member_client, issue):
+        issue = set_description(issue, "<p>a<strong> </strong>b</p>")
+
+        response = migrate(member_client, issue, '<p data-id="x">a<strong></strong>b</p>')
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
+        issue.refresh_from_db()
+        assert issue.updated_at > OLD_UPDATED_AT
+
+    def test_link_styling_on_a_paragraph_bumps_updated_at(self, member_client, issue):
+        response = migrate(
+            member_client, issue, '<p class="text-accent-secondary underline cursor-pointer">Written by MCP</p>'
+        )
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
+        issue.refresh_from_db()
+        assert issue.updated_at > OLD_UPDATED_AT
+
+    def test_image_as_the_editor_sends_it_back_is_a_migration(self, member_client, issue):
+        issue = set_description(issue, '<p>x</p><image-component src="asset-1"></image-component>')
+
+        response = migrate(
+            member_client,
+            issue,
+            '<p class="editor-paragraph-block" data-id="p">x</p><image-component src="asset-1" width="35%" '
+            'height="auto" alignment="left" status="pending" data-id="i"></image-component>',
+        )
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
+        issue.refresh_from_db()
+        assert issue.updated_at == OLD_UPDATED_AT
+        assert 'data-id="i"' in issue.description_html
+
     def test_non_member_cannot_use_migration_save(self, workspace, issue):
         outsider = User.objects.create(email=f"out-{uuid4().hex[:8]}@plane.so", username=f"out_{uuid4().hex[:8]}")
         client = APIClient()
