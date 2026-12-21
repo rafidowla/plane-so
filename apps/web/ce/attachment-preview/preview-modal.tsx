@@ -16,6 +16,7 @@ import { cn, convertBytesToSize, getFileURL } from "@plane/utils";
 import { useIssueDetail } from "@/hooks/store/use-issue-detail";
 // local imports
 import { getInlineAttachmentURL, getPreviewKind, subscribeAttachmentPreview } from "./helpers";
+import { AttachmentVideoPlayer } from "./video-player";
 
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.5, 2, 3];
 
@@ -196,14 +197,7 @@ export const AttachmentPreviewModalHost = observer(function AttachmentPreviewMod
               // oxlint-disable-next-line react/iframe-missing-sandbox -- FORK: attachment-preview. A sandbox disables the browser's built-in PDF viewer; the asset endpoints already refuse to serve script-capable MIME types inline (settings.SCRIPT_CAPABLE_MIME_TYPES).
               <iframe src={inlineURL} title={fileName} className="h-full w-full border-0 bg-white" />
             )}
-            {kind === "video" && inlineURL && (
-              <div className="flex h-full w-full items-center justify-center bg-black p-2">
-                {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
-                <video src={inlineURL} controls autoPlay={false} preload="metadata" className="max-h-full max-w-full">
-                  Your browser can&apos;t play this video format.
-                </video>
-              </div>
-            )}
+            {kind === "video" && inlineURL && <AttachmentVideoPlayer src={inlineURL} downloadURL={downloadURL} />}
             {kind === "audio" && inlineURL && (
               <div className="flex h-full w-full items-center justify-center p-6">
                 {/* eslint-disable-next-line jsx-a11y/media-has-caption */}

@@ -13,6 +13,7 @@ import { Dialog, DialogContent } from "@makeplane/propel/components/dialog";
 import { cn, convertBytesToSize, getFileURL } from "@plane/utils";
 // local imports
 import { getInlineAttachmentURL, getPreviewKind } from "@/plane-web/attachment-preview";
+import { AttachmentVideoPlayer } from "@/plane-web/attachment-preview/video-player";
 import type { TCommentAsset } from "./comment-attachments.service";
 
 type Props = {
@@ -179,14 +180,7 @@ export const CommentAttachmentPreviewModal = observer(function CommentAttachment
               // oxlint-disable-next-line iframe-missing-sandbox
               <iframe src={inlineURL} title={fileName} className="h-full w-full border-0 bg-white" />
             )}
-            {kind === "video" && inlineURL && (
-              <div className="flex h-full w-full items-center justify-center bg-black p-2">
-                {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
-                <video src={inlineURL} controls preload="metadata" className="max-h-full max-w-full">
-                  Your browser can&apos;t play this video format.
-                </video>
-              </div>
-            )}
+            {kind === "video" && inlineURL && <AttachmentVideoPlayer src={inlineURL} downloadURL={downloadURL} />}
             {kind === "audio" && inlineURL && (
               <div className="flex h-full w-full items-center justify-center p-6">
                 {/* eslint-disable-next-line jsx-a11y/media-has-caption */}

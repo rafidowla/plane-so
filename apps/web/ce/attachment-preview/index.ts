@@ -17,3 +17,4 @@
 export * from "./helpers";
 export * from "./preview-modal";
 export * from "./thumbnail";
+export * from "./video-player";
