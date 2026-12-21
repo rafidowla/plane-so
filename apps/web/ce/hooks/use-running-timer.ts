@@ -27,6 +27,10 @@ export function useRunningTimer(workspaceSlug: string | undefined) {
       // FORK: time-tracking-v2 — 15 s while the "Still working?" check is on (its random time is never
       // announced ahead, so polling is how a tab learns it is due), else 30 s (was 60 s).
       refreshInterval: (latest) => getTimerPollInterval(latest?.id ? latest : undefined),
+      // FORK: PSR-132 — keep polling in a hidden tab. The server stops a timer whose "Still working?"
+      // check goes unanswered; a hidden tab that stops polling never learns the check is due, so it
+      // never chimes or notifies and the timer is stopped behind the user's back.
+      refreshWhenHidden: true,
       revalidateOnFocus: true,
       // A failed poll must not make the indicator vanish while a timer is running.
       keepPreviousData: true,
