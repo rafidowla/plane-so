@@ -4,7 +4,7 @@
  * See the LICENSE file for details.
  */
 
-import { Outlet, redirect } from "react-router";
+import { Outlet, redirect, replace } from "react-router";
 // plane imports
 import { cn } from "@plane/utils";
 // local
@@ -15,7 +15,11 @@ import type { Route } from "./+types/layout";
 const trailingSlashRedirectMiddleware: Route.ClientMiddlewareFunction = async ({ request }, next) => {
   const canonical = ensureTrailingSlash(request.url);
   if (canonical !== request.url) {
-    throw redirect(canonical, { status: 308 });
+    // FORK: on a page load or Back/Forward the address bar already shows the slashless URL, so replace that
+    // history entry; pushing would leave it behind and Back would land on it and redirect forward again.
+    // For an in-app navigation the address bar still shows the previous page, which must not be replaced.
+    const isCurrentEntry = window.location.href.split("#")[0] === request.url;
+    throw (isCurrentEntry ? replace : redirect)(canonical, { status: 308 });
   }
   return next();
 };
