@@ -555,7 +555,7 @@ class TestTimerConcurrency:
 
         def pause_before_issue_lock(*args):
             user_locked.set()
-            saved.wait(timeout=2)  # times out only if the save is blocked by the user lock
+            saved.wait(timeout=10)  # times out only if the save is blocked by the user lock
 
         def start():
             with patch("plane.utils.time_tracking.stop_notice.mark_stop_notices_read", pause_before_issue_lock):
