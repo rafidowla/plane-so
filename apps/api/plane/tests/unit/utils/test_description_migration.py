@@ -571,6 +571,7 @@ class TestMarkupReadDifferentlyByABrowserIsRefused:
             ('<p title="a&copyb">x</p>', '<p title="a\xa9b">x</p>'),
             ('<p title="a&notit;b">x</p>', '<p title="a\xacit;b">x</p>'),
             ("<p title=a&copyb>x</p>", '<p title="a\xa9b">x</p>'),
+            ('<p title="&frac12x">x</p>', '<p title="\xbdx">x</p>'),
             # Stored: a cell without a colour ("bac\u212aground" is not "background").
             (
                 '<table><tbody><tr><td bac\u212aground="#ff0000">x</td></tr></tbody></table>',
@@ -587,7 +588,7 @@ class TestMarkupReadDifferentlyByABrowserIsRefused:
             ("<p>a&#13;\nb</p>", "<p>a\r\nb</p>"),
             ("<p>a\x00b</p>", "<p>a\x00b</p>"),
         ],
-        ids=["copy=", "copyb", "notit;", "unquoted", "kelvin", "control", "fffe", "control-attr"]
+        ids=["copy=", "copyb", "notit;", "unquoted", "digits", "kelvin", "control", "fffe", "control-attr"]
         + ["crlf", "cr", "cr-lf", "nul"],
     )
     def test_a_change_only_a_browser_sees_is_a_change(self, old, new):
