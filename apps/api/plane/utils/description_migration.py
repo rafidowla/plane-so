@@ -12,10 +12,13 @@
 #
 # The check is fail-closed by construction:
 #
-# * Both documents are tokenised with the standard library HTML parser into a plain tree. Anything whose
-#   meaning could differ between that parser and a browser (unbalanced or self-closed tags, end tags on
-#   void elements, duplicate attributes, comments, declarations, raw-text elements, foreign content) is
-#   refused, so the rest of the code only sees documents both parsers read the same way.
+# * Both documents are tokenised with the standard library HTML parser into a plain tree. Markup whose tags,
+#   attributes or characters that parser and a browser read differently is refused: by a check of the raw text
+#   (_require_plain_markup: broken tags, unusual attribute names, ambiguous character references) and by the
+#   tree builder (unbalanced or self-closed tags, end tags on void elements, duplicate attributes, comments,
+#   declarations, raw-text elements, foreign content). A browser also moves some correctly closed tags (a list
+#   inside a ``<p>``). That is not modelled here: the incoming HTML comes out of the sanitiser, which has
+#   already moved them, and the stored HTML must have the same tags to match.
 # * Every text node is compared exactly, whatever its kind. The only text that may differ is HTML
 #   whitespace between block-level siblings inside a block container (``</p>\n<p>``).
 # * The comparison is one-directional: the new document may only ADD what the editor adds, on the
@@ -38,6 +41,8 @@
 # the save is a normal, recorded one.
 
 import re
+from html import unescape
+from html.entities import html5
 from html.parser import HTMLParser
 
 from plane.utils.html_processor import strip_tags
@@ -241,19 +246,30 @@ MAX_NODES = 60_000
 MAX_WORK = 400_000
 CHARACTERS_PER_UNIT = 16
 
-# The only markup the parser is given: every "<" starts a complete start or end tag. The quantifiers are
-# possessive, so a match never backtracks.
+# The only markup the parser is given: every "<" starts a complete start or end tag. Whatever this matches,
+# html.parser must read as that same one tag. So it is narrower than html.parser wherever the two could part:
+# * Attribute names are ASCII. html.parser ends a name at any Unicode space (a browser does not), and
+#   lowercases the Kelvin sign to "k" (a browser does not). The sanitiser's names are all of this form, so a
+#   stored attribute with another name could not match anyway.
+# * An unquoted value stops at \s, the class html.parser uses, not only at HTML whitespace.
+# The quantifiers are possessive, so a match never backtracks.
 _COMPLETE_TAG = re.compile(
     r"""<(?:
         /[a-zA-Z][a-zA-Z0-9:_-]*+[ \t\n\r\f]*+
       | [a-zA-Z][a-zA-Z0-9:_-]*+
-        (?:[ \t\n\r\f]++[^ \t\n\r\f"'<>/=]++
-           (?:[ \t\n\r\f]*+=[ \t\n\r\f]*+(?:"[^"]*+"|'[^']*+'|[^ \t\n\r\f"'=<>`]++))?+
+        (?:[ \t\n\r\f]++[a-zA-Z0-9:._-]++
+           (?:[ \t\n\r\f]*+=[ \t\n\r\f]*+(?:"[^"]*+"|'[^']*+'|[^\s"'=<>`]++))?+
         )*+
         [ \t\n\r\f]*+/?+
     )>""",
     re.VERBOSE,
 )
+
+# Raw characters a browser changes and html.parser does not: NUL, and a carriage return on its own (a browser
+# reads it as a newline). "\r\n" is allowed: in text it only ever matches another "\r\n".
+_CHANGED_CHARACTER = re.compile(r"\x00|\r(?!\n)")
+_NUMERIC_REFERENCE = re.compile(r"&#(?:[0-9]++|[xX][0-9a-fA-F]++);?+")
+_NAMED_REFERENCE = re.compile(r"&([a-zA-Z][a-zA-Z0-9]*+)([;=]?+)")
 
 # The editor's block IDs are uuidv4() strings (packages/editor/src/extensions/unique-id/).
 _BLOCK_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -315,9 +331,10 @@ class _StrictTreeBuilder(HTMLParser):
     def handle_data(self, data):
         children = self._stack[-1].children
         if children and isinstance(children[-1], str):
-            children[-1] += data
-        else:
-            children.append(data)
+            # html.parser hands over text in pieces only where it gave up on a tag, so it does not agree with
+            # _COMPLETE_TAG here. Joining the pieces would also take time that grows with the square of the length.
+            raise UnsupportedHTML("text in pieces")
+        children.append(data)
 
     def handle_comment(self, data):
         raise UnsupportedHTML("comment")
@@ -338,20 +355,36 @@ class _StrictTreeBuilder(HTMLParser):
         return self.root
 
 
-def _require_complete_tags(html: str) -> None:
-    """Raise unless every "<" starts a complete tag, in one pass over ``html``."""
+def _require_plain_markup(html: str) -> None:
+    """Raise unless html.parser and a browser find the same tags, attributes and characters in ``html``."""
+    if _CHANGED_CHARACTER.search(html):
+        raise UnsupportedHTML("a character a browser changes")
+    for reference in set(_NUMERIC_REFERENCE.findall(html)):
+        # html.parser drops control characters written as a reference; a browser keeps them. A carriage return
+        # written this way stays one in a browser, unlike a raw one.
+        if unescape(reference) in ("", "\r"):
+            raise UnsupportedHTML("a reference to a control character")
     position = html.find("<")
     while position >= 0:
         tag = _COMPLETE_TAG.match(html, position)
         if tag is None:
             raise UnsupportedHTML('a "<" that is not a complete tag')
+        if html.find("&", position, tag.end()) >= 0:
+            _require_plain_references(tag.group())
         position = html.find("<", tag.end())
+
+
+def _require_plain_references(tag: str) -> None:
+    """Raise for ``&copy=1`` or ``&copyx`` in an attribute: html.parser reads "©", a browser reads it as written."""
+    for name, end in set(_NAMED_REFERENCE.findall(tag)):
+        if name + end not in html5 and unescape("&" + name) != "&" + name:
+            raise UnsupportedHTML("an ambiguous character reference")
 
 
 def parse_description(html) -> _Element:
     """Parse ``html`` into a plain tree. Raises ``UnsupportedHTML`` for markup the check refuses."""
     html = html or ""
-    _require_complete_tags(html)
+    _require_plain_markup(html)
     builder = _StrictTreeBuilder()
     builder.feed(html)
     return builder.finish()

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from plane.utils import description_migration
-from plane.utils.description_migration import is_description_migration_save
+from plane.utils.description_migration import UnsupportedHTML, is_description_migration_save, parse_description
 
 
 def is_migration(old_html, new_html, **extra):
@@ -401,13 +401,63 @@ class TestNothingIsReadForFreeOrTwice:
         assert budgets == []
 
     def test_a_description_over_the_length_limit_is_not_read(self, monkeypatch):
+        read = []
+
         def parse(html):
-            raise AssertionError("parsed")
+            read.append(len(html))
+            return parse_description(html)
 
         monkeypatch.setattr(description_migration, "parse_description", parse)
-        long = "<p>%s</p>" % ("a" * description_migration.MAX_DESCRIPTION_LENGTH)
-        assert description_migration._same_description(long, "<p>x</p>") is False
-        assert description_migration._same_description("<p>x</p>", long) is False
+        limit = description_migration.MAX_DESCRIPTION_LENGTH
+        longest = "<p>%s</p>" % ("a" * (limit - len("<p></p>")))
+        too_long = longest.replace("</p>", "a</p>")
+        assert description_migration._same_description(too_long, "<p>x</p>") is False
+        assert description_migration._same_description("<p>x</p>", too_long) is False
+        assert description_migration._same_description(too_long, too_long) is False
+        assert read == []
+        assert description_migration._same_description(longest, longest) is True
+        assert read == [limit, limit]
+
+    @pytest.mark.parametrize("size", [1, 50_000])
+    def test_every_comparison_gets_the_same_budget(self, size, budgets):
+        html = "<p>%s</p>" % ("a" * size)
+        assert is_migration(html, html) is True
+        assert [budget.limit for budget in budgets] == [description_migration.MAX_WORK]
+
+    def test_reading_siblings_is_paid_for_by_count_and_by_length(self):
+        unit = description_migration.CHARACTERS_PER_UNIT
+        breaks = parse_description("<p>%s</p>" % ("<br>" * 500)).children[0]
+        text = parse_description("<p>%s</p>" % ("a" * 500 * unit)).children[0]
+        for element in (breaks, text):
+            for look in ("children", "significant"):
+                work = description_migration._WorkBudget(10_000)
+                getattr(work, look)(element)
+                assert 10_000 - work.left >= 500
+
+    def test_reading_attributes_is_paid_for_by_count_and_by_length(self):
+        unit = description_migration.CHARACTERS_PER_UNIT
+        many = parse_description("<p %s></p>" % " ".join("a%d" % index for index in range(500))).children[0]
+        long_value = parse_description('<p title="%s"></p>' % ("a" * 500 * unit)).children[0]
+        long_name = parse_description("<p %s></p>" % ("a" * 500 * unit)).children[0]
+        for element in (many, long_value, long_name):
+            work = description_migration._WorkBudget(10_000)
+            work.attrs(element)
+            assert 10_000 - work.left >= 500
+
+    def test_line_breaks_are_paid_for_before_they_are_made(self, monkeypatch):
+        made = []
+        show = description_migration._show_newlines
+        monkeypatch.setattr(description_migration, "_show_newlines", lambda nodes: made.append(1) or show(nodes))
+        paragraph = parse_description("<p>%s</p>" % ("\n" * 1_000)).children[0]
+        # Reading the text costs 64 and reading the 1,000 line breaks costs 1,001, so 1,500 covers both reads.
+        work = description_migration._WorkBudget(1_500)
+        with pytest.raises(UnsupportedHTML, match="too much work"):
+            work.shown_newlines(paragraph, paragraph.children)
+        work = description_migration._WorkBudget(900)
+        made.clear()
+        with pytest.raises(UnsupportedHTML, match="too much work"):
+            work.shown_newlines(paragraph, paragraph.children)
+        assert made == []
 
     def test_too_many_elements_take_the_normal_path(self, budgets):
         html = "<p>" + "<br>" * description_migration.MAX_NODES + "</p>"
@@ -470,3 +520,88 @@ class TestNothingIsReadForFreeOrTwice:
         assert is_migration(old, new) is answer
         monkeypatch.setattr(description_migration, "_WorkBudget", ForgetfulBudget)
         assert is_migration(old, new) is answer
+
+
+# Whitespace to Python (and so to html.parser) but not to a browser.
+_ODD_SPACES = ["\x0b", "\x1c", "\x1d", "\x1e", "\x1f", "\x85", "\xa0", "\u1680", "\u2003", "\u2028", "\u202f", "\u3000"]
+
+
+@pytest.mark.unit
+class TestMarkupReadDifferentlyByABrowserIsRefused:
+    """html.parser is only given markup that it and a browser read as the same tags, attributes and characters."""
+
+    @pytest.mark.parametrize("start", ['<p \xa0=">', '<p a=\xa0 x=">'], ids=["name", "value"])
+    @pytest.mark.parametrize("unit", ["<1", "<a\x00"], ids=["digit", "nul"])
+    def test_a_quote_hidden_by_an_odd_space_does_not_reach_the_parser(self, start, unit, budgets):
+        # html.parser ends the tag at the first ">" and then reads the "quoted" text as broken tags, in pieces.
+        html = start + unit * (900_000 // len(unit)) + '">'
+        with pytest.raises(UnsupportedHTML, match="not a complete tag"):
+            parse_description(start + "<1" * 10 + '">')
+        with _killed_after(5):
+            assert is_migration(html, "<p>x</p>") is False
+        assert budgets == []
+
+    @pytest.mark.parametrize("space", _ODD_SPACES, ids=ascii)
+    @pytest.mark.parametrize(
+        "tag",
+        ["<p{}>", "<p{}a>", "<p {}>", "<p {}a>", "<p a{}>", "<p a{}b>", "<p a{}=b>", "<p a={}>", "<p a={}b>"]
+        + ["<p a=b{}>", "<p a=b{}c>", '<p a={}"b">', '<p a="b"{}>', '<p a="b"{}c>', "<{}p>"],
+    )
+    def test_an_odd_space_inside_a_tag_is_refused(self, tag, space):
+        with pytest.raises(UnsupportedHTML, match="not a complete tag"):
+            parse_description(tag.format(space) + "x</p>")
+
+    @pytest.mark.parametrize("space", _ODD_SPACES, ids=ascii)
+    def test_an_odd_space_in_text_or_in_quotes_is_still_read(self, space):
+        old = "<p title=\"a%sb\">a%sb</p><p title='%s'>c</p>" % (space, space, space)
+        assert is_migration(old, old.replace("<p", '<p data-id="%s"' % uuid.uuid4(), 1)) is True
+
+    def test_text_in_pieces_is_refused_instead_of_joined(self):
+        builder = description_migration._StrictTreeBuilder()
+        builder.handle_starttag("p", [])
+        builder.handle_data("a")
+        with pytest.raises(UnsupportedHTML, match="pieces"):
+            builder.handle_data("b")
+
+    @pytest.mark.parametrize(
+        "old, new",
+        [
+            # Stored: a link to "?a=1&copy=2". Sent: a link to "?a=1©=2".
+            ('<a href="https://e.co/?a=1&copy=2">x</a>', '<a href="https://e.co/?a=1\xa9=2">x</a>'),
+            ('<p title="a&copyb">x</p>', '<p title="a\xa9b">x</p>'),
+            ('<p title="a&notit;b">x</p>', '<p title="a\xacit;b">x</p>'),
+            ("<p title=a&copyb>x</p>", '<p title="a\xa9b">x</p>'),
+            # Stored: a cell without a colour ("bac\u212aground" is not "background").
+            (
+                '<table><tbody><tr><td bac\u212aground="#ff0000">x</td></tr></tbody></table>',
+                '<table><tbody><tr><td background="#ff0000">x</td></tr></tbody></table>',
+            ),
+            # Stored: a character that the sent text no longer has.
+            ("<p>a&#1;b</p>", "<p>ab</p>"),
+            ("<p>a&#xFFFE;b</p>", "<p>ab</p>"),
+            ('<p title="a&#1;b">x</p>', '<p title="ab">x</p>'),
+            # Stored: one line break. Sent: two.
+            ("<p>a\r\nb</p>", "<p>a\r<br>b</p>"),
+            # A browser reads the raw carriage return as a newline, and keeps the one written as a reference.
+            ("<p>a&#13;b</p>", "<p>a\rb</p>"),
+            ("<p>a&#13;\nb</p>", "<p>a\r\nb</p>"),
+            ("<p>a\x00b</p>", "<p>a\x00b</p>"),
+        ],
+        ids=["copy=", "copyb", "notit;", "unquoted", "kelvin", "control", "fffe", "control-attr"]
+        + ["crlf", "cr", "cr-lf", "nul"],
+    )
+    def test_a_change_only_a_browser_sees_is_a_change(self, old, new):
+        assert is_migration(old, new) is False
+
+    @pytest.mark.parametrize(
+        "old",
+        [
+            '<a href="https://e.co/?a=1&b=2&amp;copy=3&copy;&copy">x</a>',
+            '<p title="&notin; &hearts; &#169; &#xA9; &unknown; & &;">x</p>',
+            "<p>&copy=1 &copyb &notit; &amp;#1; &#128; &#0;</p>",
+            "<p>a\r\nb</p>\r\n<p>c</p>",
+        ],
+        ids=["link", "attribute", "text", "crlf"],
+    )
+    def test_references_read_the_same_way_are_still_read(self, old):
+        assert is_migration(old, old.replace("<p", '<p data-id="%s"' % uuid.uuid4(), 1)) is True
