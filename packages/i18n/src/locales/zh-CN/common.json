@@ -906,5 +906,16 @@
     "properties": {
       "subscriber": "订阅者"
     }
+  },
+  "view_export": {
+    "label": "导出工作项",
+    "started_title": "正在准备导出",
+    "started_message": "文件准备好后我们会通知您。",
+    "ready_title": "导出已准备好",
+    "download": "下载",
+    "open_exports": "打开导出页面",
+    "failed_title": "导出失败",
+    "failed_message": "请重试。",
+    "error_title": "无法导出"
   }
 }

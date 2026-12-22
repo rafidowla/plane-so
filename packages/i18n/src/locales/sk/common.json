@@ -906,5 +906,16 @@
     "properties": {
       "subscriber": "Odberateľ"
     }
+  },
+  "view_export": {
+    "label": "Exportovať pracovné položky",
+    "started_title": "Pripravujeme váš export",
+    "started_message": "Dáme vám vedieť, keď bude súbor pripravený.",
+    "ready_title": "Váš export je pripravený",
+    "download": "Stiahnuť",
+    "open_exports": "Otvoriť exporty",
+    "failed_title": "Export zlyhal",
+    "failed_message": "Skúste to znova.",
+    "error_title": "Nedá sa exportovať"
   }
 }

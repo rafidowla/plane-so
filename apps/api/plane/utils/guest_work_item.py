@@ -138,6 +138,15 @@ def is_restricted_guest(user, project_id) -> bool:
     ).exists()
 
 
+def guest_rows_q(user, project_id) -> Q:
+    """PSR-117: the one rule for which work items of a project ``user`` sees in its list and in its export.
+
+    A restricted guest sees only their own; everyone else gets an empty ``Q`` (no restriction). The work item
+    list and the export must both use this so the two can never disagree.
+    """
+    return Q(created_by=user) if is_restricted_guest(user, project_id) else Q()
+
+
 def guest_count_q(user, project_id, issue_path="") -> Q:
     """Extra ``filter`` for a module/cycle aggregate (``total_issues``, ``completed_estimates`` ...).
 

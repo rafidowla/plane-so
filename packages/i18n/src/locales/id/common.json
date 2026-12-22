@@ -906,5 +906,16 @@
     "properties": {
       "subscriber": "Pelanggan"
     }
+  },
+  "view_export": {
+    "label": "Ekspor item kerja",
+    "started_title": "Menyiapkan ekspor Anda",
+    "started_message": "Kami akan memberi tahu Anda saat berkas siap.",
+    "ready_title": "Ekspor Anda sudah siap",
+    "download": "Unduh",
+    "open_exports": "Buka Ekspor",
+    "failed_title": "Ekspor gagal",
+    "failed_message": "Silakan coba lagi.",
+    "error_title": "Tidak dapat mengekspor"
   }
 }

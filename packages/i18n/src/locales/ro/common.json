@@ -906,5 +906,16 @@
     "properties": {
       "subscriber": "Abonat"
     }
+  },
+  "view_export": {
+    "label": "Exportă elementele de lucru",
+    "started_title": "Se pregătește exportul",
+    "started_message": "Vă anunțăm când fișierul este gata.",
+    "ready_title": "Exportul este gata",
+    "download": "Descarcă",
+    "open_exports": "Deschide exporturile",
+    "failed_title": "Exportul a eșuat",
+    "failed_message": "Încercați din nou.",
+    "error_title": "Nu se poate exporta"
   }
 }

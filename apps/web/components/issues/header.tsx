@@ -33,6 +33,8 @@ import { usePlatformOS } from "@/hooks/use-platform-os";
 import { useGuestWorkItemAccess } from "@/plane-web/guest-access";
 import { CommonProjectBreadcrumbs } from "@/components/breadcrumbs/common";
 import { useProjectCrumbProps } from "@/components/breadcrumbs/use-project-crumb-props";
+// FORK: PSR-117
+import { ExportViewButton } from "@/plane-web/view-export";
 
 export const IssuesHeader = observer(function IssuesHeader() {
   // router
@@ -41,6 +43,7 @@ export const IssuesHeader = observer(function IssuesHeader() {
   // store hooks
   const {
     issues: { getGroupIssueCount },
+    issuesFilter,
   } = useIssues(EIssuesStoreType.PROJECT);
   // i18n
   const { t } = useTranslation();
@@ -119,6 +122,8 @@ export const IssuesHeader = observer(function IssuesHeader() {
             // FORK: guest-access (PSR-119) — this flag gates analytics in the filters; guests keep today's view of it
             canUserCreateIssue={isProjectTeamRole(projectRole)}
           />
+          {/* FORK: PSR-117 */}
+          <ExportViewButton source="project" issuesFilter={issuesFilter} />
         </div>
         {canUserCreateIssue && (
           <Button

@@ -906,5 +906,16 @@
     "properties": {
       "subscriber": "Abonnee"
     }
+  },
+  "view_export": {
+    "label": "Werkitems exporteren",
+    "started_title": "Uw export wordt voorbereid",
+    "started_message": "We laten het u weten als het bestand klaar is.",
+    "ready_title": "Uw export is klaar",
+    "download": "Downloaden",
+    "open_exports": "Exports openen",
+    "failed_title": "De export is mislukt",
+    "failed_message": "Probeer het opnieuw.",
+    "error_title": "Kan niet exporteren"
   }
 }

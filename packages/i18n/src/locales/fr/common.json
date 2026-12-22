@@ -906,5 +906,16 @@
     "properties": {
       "subscriber": "Abonné"
     }
+  },
+  "view_export": {
+    "label": "Exporter les éléments de travail",
+    "started_title": "Préparation de votre export",
+    "started_message": "Nous vous préviendrons quand le fichier sera prêt.",
+    "ready_title": "Votre export est prêt",
+    "download": "Télécharger",
+    "open_exports": "Ouvrir les exports",
+    "failed_title": "L’export a échoué",
+    "failed_message": "Veuillez réessayer.",
+    "error_title": "Export impossible"
   }
 }

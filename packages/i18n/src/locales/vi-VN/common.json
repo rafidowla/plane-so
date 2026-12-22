@@ -906,5 +906,16 @@
     "properties": {
       "subscriber": "Người đăng ký"
     }
+  },
+  "view_export": {
+    "label": "Xuất hạng mục công việc",
+    "started_title": "Đang chuẩn bị bản xuất",
+    "started_message": "Chúng tôi sẽ báo khi tệp sẵn sàng.",
+    "ready_title": "Bản xuất đã sẵn sàng",
+    "download": "Tải xuống",
+    "open_exports": "Mở mục Xuất",
+    "failed_title": "Xuất không thành công",
+    "failed_message": "Vui lòng thử lại.",
+    "error_title": "Không thể xuất"
   }
 }

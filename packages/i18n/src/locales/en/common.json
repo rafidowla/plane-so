@@ -942,5 +942,16 @@
     "properties": {
       "subscriber": "Subscriber"
     }
+  },
+  "view_export": {
+    "label": "Export work items",
+    "started_title": "Preparing your export",
+    "started_message": "We will tell you when the file is ready.",
+    "ready_title": "Your export is ready",
+    "download": "Download",
+    "open_exports": "Open Exports",
+    "failed_title": "The export failed",
+    "failed_message": "Please try again.",
+    "error_title": "Cannot export"
   }
 }

@@ -906,5 +906,16 @@
     "properties": {
       "subscriber": "구독자"
     }
+  },
+  "view_export": {
+    "label": "작업 항목 내보내기",
+    "started_title": "내보내기를 준비하는 중입니다",
+    "started_message": "파일이 준비되면 알려 드리겠습니다.",
+    "ready_title": "내보내기가 준비되었습니다",
+    "download": "다운로드",
+    "open_exports": "내보내기 열기",
+    "failed_title": "내보내기에 실패했습니다",
+    "failed_message": "다시 시도해 주세요.",
+    "error_title": "내보낼 수 없습니다"
   }
 }

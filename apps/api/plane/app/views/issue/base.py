@@ -79,7 +79,7 @@ from plane.utils.issue_filters import issue_filters
 from plane.utils.order_queryset import order_issue_queryset
 from plane.utils.paginator import GroupedOffsetPaginator, SubGroupedOffsetPaginator
 from plane.utils.timezone_converter import user_timezone_converter
-from plane.utils.guest_work_item import guest_visible_issues_q  # FORK: guest-access PSR-119
+from plane.utils.guest_work_item import guest_rows_q, guest_visible_issues_q  # FORK: guest-access PSR-119
 from plane.utils.work_item_move import resolve_moved_work_item  # FORK: move-work-item (PSR-91)
 from plane.utils.guest_work_item import (  # FORK: guest-access PSR-119 — guests raise/edit their own work items
     guest_delete_denied,
@@ -285,7 +285,8 @@ class IssueViewSet(BaseViewSet):
         if request.GET.get("updated_at__gt", None) is not None:
             extra_filters = {"updated_at__gt": request.GET.get("updated_at__gt")}
 
-        project = Project.objects.get(pk=project_id, workspace__slug=slug)
+        # 404 when the project is not in this workspace
+        Project.objects.get(pk=project_id, workspace__slug=slug)
         query_params = request.query_params.copy()
 
         filters = issue_filters(query_params, "GET")
@@ -324,18 +325,10 @@ class IssueViewSet(BaseViewSet):
             entity_identifier=project_id,
             user_id=request.user.id,
         )
-        if (
-            ProjectMember.objects.filter(
-                workspace__slug=slug,
-                project_id=project_id,
-                member=request.user,
-                role=5,
-                is_active=True,
-            ).exists()
-            and not project.guest_view_all_features
-        ):
-            issue_queryset = issue_queryset.filter(created_by=request.user)
-            filtered_issue_queryset = filtered_issue_queryset.filter(created_by=request.user)
+        # FORK: PSR-117 -- the rows rule is shared with the export (utils/guest_work_item.py)
+        guest_rows = guest_rows_q(request.user, project_id)
+        issue_queryset = issue_queryset.filter(guest_rows)
+        filtered_issue_queryset = filtered_issue_queryset.filter(guest_rows)
 
         if group_by:
             if sub_group_by:
