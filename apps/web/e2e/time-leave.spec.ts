@@ -6,8 +6,8 @@
 // FORK: e2e — time tracking v2 holidays & leave (PSR-122). As admin: create a holiday list, add a holiday on
 // a working day of this week, assign the admin to the list, add a half-day leave for the admin on another
 // working day, then open My timesheet and check both day markers show and the week's expected dropped.
-import { expect, test, type APIRequestContext } from "@playwright/test";
-import { E2E_WS } from "./helpers";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { E2E_WS, getE2EProject } from "./helpers";
 
 const api = (path: string) => `/api/workspaces/${E2E_WS}/${path}`;
 
@@ -27,6 +27,9 @@ async function getWeek(request: APIRequestContext): Promise<TWeek> {
   expect(res.ok(), `timesheet failed: ${res.status()}`).toBeTruthy();
   return (await res.json()) as TWeek;
 }
+
+const daysOff = (p: Page, name: string) =>
+  p.getByTestId("report-member-row").filter({ hasText: name }).getByTestId("report-member-days-off");
 
 test.describe("Holidays and leave", () => {
   test.use({ storageState: "e2e/.auth/admin.json" });
@@ -105,6 +108,78 @@ test.describe("Holidays and leave", () => {
       }
       await request.put(api(`time/members/${me.id}/holiday-calendar/`), { data: { calendar_id: null } });
       if (calendarId) await request.delete(api(`time/holiday-calendars/${calendarId}/`));
+    }
+  });
+
+  test("a project admin sees Leave, not the private note, for someone else's day off", async ({
+    page,
+    request,
+    browser,
+  }) => {
+    const project = await getE2EProject(request);
+    const member = await browser.newContext({ storageState: "e2e/.auth/member.json" });
+    const adminId = ((await (await request.get("/api/users/me/")).json()) as { id: string }).id;
+    const memberId = ((await (await member.request.get("/api/users/me/")).json()) as { id: string }).id;
+    const day = (await getWeek(request)).days.find((d) => !d.is_weekend && d.tracked && !d.off);
+    test.skip(!day, "needs a tracked working day in the current week");
+    const date = day?.date ?? "";
+
+    const membersUrl = api(`projects/${project.id}/members/`);
+    const rows = (await (await request.get(membersUrl)).json()) as { id: string; member: string; role: number }[];
+    const row = rows.find((r) => r.member === memberId);
+    expect(row, "the member must be in the E2E project").toBeTruthy();
+    const adminNote = `E2E private ${Date.now()}`;
+    const ownNote = `E2E own ${Date.now()}`;
+
+    const offMarker = (p: Page) => p.locator(`[data-testid="timesheet-day-off"][data-date="${date}"]`);
+    const openPerson = async (p: Page, userId: string) => {
+      await p.goto(`/${E2E_WS}/time/timesheet/`);
+      await p.getByTestId("timesheet-person").selectOption(userId);
+    };
+
+    try {
+      const promoted = await request.patch(`${membersUrl}${row?.id}/`, { data: { role: 20 } });
+      expect(promoted.ok(), `promote failed: ${promoted.status()}`).toBeTruthy();
+      const addLeave = async (userId: string, note: string) => {
+        const res = await request.post(api("time/leave/"), {
+          data: { user_id: userId, start_date: date, end_date: date, portion: "full", note },
+        });
+        expect(res.ok(), `leave failed: ${res.status()} ${await res.text()}`).toBeTruthy();
+      };
+      await addLeave(adminId, adminNote);
+      await addLeave(memberId, ownNote);
+
+      // The project admin (a workspace member): timesheet of the other person, then their own.
+      const lead = await member.newPage();
+      await openPerson(lead, adminId);
+      await expect(lead.getByTestId("timesheet-readonly")).toBeVisible();
+      await expect(offMarker(lead)).toHaveAttribute("title", /^Leave \(full day\)/);
+      await lead.goto(`/${E2E_WS}/time/timesheet/`);
+      await expect(offMarker(lead)).toHaveAttribute("title", new RegExp(ownNote));
+
+      // ... and the team report, where both people are listed.
+      await lead.goto(`/${E2E_WS}/time/reports/`);
+      await expect(daysOff(lead, "qa-visual")).toHaveAttribute("title", /Leave/);
+      await expect(daysOff(lead, "qa-visual")).not.toHaveAttribute("title", new RegExp(adminNote));
+      await expect(daysOff(lead, "qa-member")).toHaveAttribute("title", new RegExp(ownNote));
+
+      // The workspace admin still reads both notes.
+      await openPerson(page, memberId);
+      await expect(page.getByTestId("timesheet-readonly")).toBeVisible();
+      await expect(offMarker(page)).toHaveAttribute("title", new RegExp(ownNote));
+      await page.goto(`/${E2E_WS}/time/reports/`);
+      await expect(daysOff(page, "qa-visual")).toHaveAttribute("title", new RegExp(adminNote));
+      await expect(daysOff(page, "qa-member")).toHaveAttribute("title", new RegExp(ownNote));
+    } finally {
+      const leaves = await request.get(api("time/leave/"));
+      if (leaves.ok()) {
+        const mine = ((await leaves.json()) as { id: string; note: string }[]).filter(
+          (l) => l.note === adminNote || l.note === ownNote
+        );
+        await Promise.all(mine.map((l) => request.delete(api(`time/leave/${l.id}/`))));
+      }
+      await request.patch(`${membersUrl}${row?.id}/`, { data: { role: row?.role } });
+      await member.close();
     }
   });
 });
