@@ -25,6 +25,7 @@ from plane.db.models import (
 from .time_tracking_s2_support import (  # noqa: F401 (autouse fixture)
     _load_urlconf,
     client_for,
+    join,
     make_user,
     ws_url,
 )
@@ -897,3 +898,70 @@ class TestTimesheetAndCsv:
         make_calendar(s2)
         data = call(s2["user"], "get", s2, "time/members/", None, 200).data
         assert all("holiday_calendar_id" in m for m in data["members"])
+
+
+# ---------------------------------------------------------------------------
+# leave note privacy: the note is for the person and workspace admins only
+# ---------------------------------------------------------------------------
+
+
+class TestLeaveNotePrivacy:
+    NOTE = "Private medical note"
+
+    def _world(self, s2):
+        """A project admin (workspace member) and a member of the same project, both on leave."""
+        lead = make_user(s2["workspace"], 15, "Lead")
+        member = make_user(s2["workspace"], 15, "Mem")
+        join(s2["project"], lead, 20)
+        join(s2["project"], member, 15)
+        add_leave(s2, member, OCT[5], note=self.NOTE)
+        add_leave(s2, lead, OCT[6], note="Lead own note")
+        return lead, member
+
+    @staticmethod
+    def _labels(days_off):
+        return [d["label"] for d in days_off]
+
+    def _week(self, s2, viewer, user):
+        with freeze_time(AFTER_RANGE):
+            r = client_for(viewer).get(ws_url(s2, f"time/timesheet/?week_start=2026-10-05&user_id={user.id}"))
+        assert r.status_code == 200, r.content
+        return r, [d["off"]["label"] for d in r.data["days"] if d["off"]]
+
+    def test_project_admin_team_report_hides_others_notes_but_shows_own(self, s2):
+        lead, member = self._world(s2)
+        with freeze_time(AFTER_RANGE):
+            data = report(lead, s2)
+        assert self._labels(member_row(data, member)["days_off"]) == ["Leave"]
+        assert self._labels(member_row(data, lead)["days_off"]) == ["Lead own note"]
+        assert self.NOTE not in str(data)
+
+    def test_project_admin_single_person_report_hides_the_note(self, s2):
+        lead, member = self._world(s2)
+        with freeze_time(AFTER_RANGE):
+            data = report(lead, s2, user=member.id)
+            own = report(lead, s2, user=lead.id)
+        assert self._labels(data["user"]["days_off"]) == ["Leave"]
+        assert self.NOTE not in str(data)
+        assert self._labels(own["user"]["days_off"]) == ["Lead own note"]
+
+    def test_project_admin_timesheet_hides_the_note(self, s2):
+        lead, member = self._world(s2)
+        r, labels = self._week(s2, lead, member)
+        assert labels == ["Leave"]
+        assert self.NOTE not in r.content.decode()
+        assert self._week(s2, lead, lead)[1] == ["Lead own note"]
+
+    def test_the_person_sees_their_own_note(self, s2):
+        _lead, member = self._world(s2)
+        with freeze_time(AFTER_RANGE):
+            data = report(member, s2, user=member.id)
+        assert self._labels(data["user"]["days_off"]) == [self.NOTE]
+        assert self._week(s2, member, member)[1] == [self.NOTE]
+
+    def test_workspace_admin_sees_the_note(self, s2):
+        _lead, member = self._world(s2)
+        with freeze_time(AFTER_RANGE):
+            data = report(s2["user"], s2)
+        assert self._labels(member_row(data, member)["days_off"]) == [self.NOTE]
+        assert self._week(s2, s2["user"], member)[1] == [self.NOTE]

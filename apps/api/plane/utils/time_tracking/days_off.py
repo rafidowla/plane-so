@@ -34,8 +34,12 @@ def off_fraction(entry):
     return min(Fraction(1), entry.holiday_fraction + entry.leave_fraction)
 
 
-def describe(day, entry):
-    """The API's ``TDayOff`` for one person-day (``entry`` must have off_fraction > 0)."""
+def describe(day, entry, show_note=False):
+    """The API's ``TDayOff`` for one person-day (``entry`` must have off_fraction > 0).
+
+    The leave note is private to the person and workspace admins (the rule of ``GET time/leave/``),
+    so it is the label only when the caller says the viewer may read it; everyone else gets "Leave".
+    """
     has_holiday = entry.holiday_fraction > 0
     has_leave = entry.leave_fraction > 0
     if has_holiday and has_leave:
@@ -43,7 +47,7 @@ def describe(day, entry):
     elif has_holiday:
         kind, label = "holiday", entry.holiday_name
     else:
-        kind, label = "leave", entry.leave_note or "Leave"
+        kind, label = "leave", (entry.leave_note if show_note else "") or "Leave"
     return {
         "date": day,
         "kind": kind,

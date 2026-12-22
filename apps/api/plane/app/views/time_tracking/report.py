@@ -817,7 +817,7 @@ class TimeReportV2Endpoint(BaseAPIView):
                     "is_tracked_now": bool(tracked_now.get(uid)),
                     "weekly_capacity_minutes": overrides.get(uid),
                     # FORK: time-tracking-v2 holidays/leave (PSR-122)
-                    "days_off": calendar.days_off(uid, start, end),
+                    "days_off": calendar.days_off(uid, start, end, show_notes=scope.sees_leave_note(uid)),
                     **stats([uid]),
                 }
                 for uid in ordered[:MAX_REPORT_PEOPLE]
@@ -830,7 +830,7 @@ class TimeReportV2Endpoint(BaseAPIView):
                 "is_tracked_now": bool(tracked_now.get(target_user)),
                 "weekly_capacity_minutes": overrides.get(target_user),
                 # FORK: time-tracking-v2 holidays/leave (PSR-122)
-                "days_off": calendar.days_off(target_user, start, end),
+                "days_off": calendar.days_off(target_user, start, end, show_notes=scope.sees_leave_note(target_user)),
             }
             weeks = []
             week = _week_start(start)

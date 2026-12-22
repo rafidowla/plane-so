@@ -94,6 +94,10 @@ class ReportScope:
             return True
         return logged_by_id == self.viewer_id or project_id in self.detail_project_ids
 
+    def sees_leave_note(self, user_id):
+        """Leave notes: workspace admins see everyone's, others (project admins too) only their own."""
+        return self.kind == SCOPE_ALL or str(user_id) == str(self.viewer_id)
+
 
 def workspace_role(workspace_id, user_id):
     return (
@@ -268,10 +272,13 @@ class ExpectedCalendar:
             total += removed
         return total
 
-    def days_off(self, user_id, start=None, end=None):
-        """The user's ``TDayOff`` list (tracked working days that are off), sorted by date."""
+    def days_off(self, user_id, start=None, end=None, show_notes=False):
+        """The user's ``TDayOff`` list (tracked working days that are off), sorted by date.
+
+        Pass ``show_notes`` only when the viewer may read this person's leave notes.
+        """
         return [
-            days_off_util.describe(day, entry)
+            days_off_util.describe(day, entry, show_note=show_notes)
             for day, entry in sorted(self.off.get(user_id, {}).items())
             if (start is None or day >= start) and (end is None or day <= end)
         ]

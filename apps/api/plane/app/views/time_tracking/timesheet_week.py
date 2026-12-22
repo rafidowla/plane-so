@@ -178,7 +178,10 @@ class TimesheetWeekEndpoint(BaseAPIView):
         expected = calendar.days.get(uid, {})
         tracked_days = tracked.get(uid, set())
         # FORK: time-tracking-v2 holidays/leave (PSR-122) — tracked working days that are off.
-        days_off = {d["date"]: d for d in calendar.days_off(uid, week_start, week_end)}
+        # Leave notes are for the person and workspace admins; a project admin (the only viewer with
+        # ``admin_project_ids``) sees "Leave".
+        show_notes = target.admin_project_ids is None
+        days_off = {d["date"]: d for d in calendar.days_off(uid, week_start, week_end, show_notes=show_notes)}
 
         base = IssueWorklog.objects.filter(
             workspace_id=workspace_id, logged_by_id=uid, logged_date__gte=week_start, logged_date__lte=week_end
