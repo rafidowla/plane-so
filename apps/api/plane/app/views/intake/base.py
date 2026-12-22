@@ -51,6 +51,10 @@ from plane.bgtasks.issue_description_version_task import issue_description_versi
 from plane.app.views.base import BaseAPIView
 from plane.utils.timezone_converter import user_timezone_converter
 from plane.utils.global_paginator import paginate
+from plane.utils.description_migration import (  # FORK: PSR-143
+    is_description_migration_save,
+    migration_description_fields,
+)
 from plane.utils.host import base_host
 from plane.utils.serializers import writable_data
 from plane.db.models.intake import SourceType
@@ -356,8 +360,9 @@ class IntakeIssueViewSet(BaseViewSet):
 
     @allow_permission(allowed_roles=[ROLE.ADMIN], creator=True, model=Issue)
     def partial_update(self, request, slug, project_id, pk):
+        # FORK: PSR-143 — the web inbox sends the description-migration flag inside ``issue``; it is read and
+        # removed below and only asks for the server's check. It never turns off history by itself.
         skip_activity = request.data.pop("skip_activity", False)
-        is_description_update = request.data.get("description_html") is not None
 
         intake_id = Intake.objects.filter(workspace__slug=slug, project_id=project_id).first()
         intake_issue = IntakeIssue.objects.get(
@@ -381,11 +386,6 @@ class IntakeIssueViewSet(BaseViewSet):
             role=ROLE.ADMIN.value,
         ).exists()
 
-        # FORK: guest-access PSR-119 — skip_activity (description-migration flag) is never honoured for a Guest:
-        # their edits are always recorded in the activity log
-        if project_member and project_member.role <= ROLE.GUEST.value:
-            skip_activity = False
-
         if not project_member and not is_workspace_admin:
             return Response(
                 {"error": "Only admin or creator can update the intake work items"},
@@ -407,6 +407,13 @@ class IntakeIssueViewSet(BaseViewSet):
         issue = None
         issue_current_instance = None
         issue_requested_data = None
+        is_migration_save = False
+        sent_issue_data = {}
+
+        if isinstance(issue_data, dict):
+            skip_activity = issue_data.pop("skip_activity", skip_activity)
+            # What the client really sent, before the guest rewrite below fills in stored values
+            sent_issue_data = dict(issue_data)
 
         # Validate issue data if provided
         if bool(issue_data):
@@ -447,11 +454,18 @@ class IntakeIssueViewSet(BaseViewSet):
             if not issue_serializer.is_valid():
                 return Response(issue_serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
+            # A migration save changes nothing else, so no other field may come with it
+            is_migration_save = not request.data and is_description_migration_save(
+                skip_activity, sent_issue_data, issue_serializer.validated_data, issue
+            )
+
         # Validate intake issue data if user has permission
         intake_serializer = None
         intake_current_instance = None
 
-        if (project_member and project_member.role > ROLE.MEMBER.value) or is_workspace_admin:
+        if not is_migration_save and (
+            (project_member and project_member.role > ROLE.MEMBER.value) or is_workspace_admin
+        ):
             intake_current_instance = json.dumps(IntakeIssueSerializer(intake_issue).data, cls=DjangoJSONEncoder)
             intake_serializer = IntakeIssueSerializer(intake_issue, data=request.data, partial=True)
 
@@ -459,32 +473,31 @@ class IntakeIssueViewSet(BaseViewSet):
                 return Response(intake_serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
         # Both serializers are valid, now save them
-        if issue_serializer:
+        if is_migration_save:
+            # FORK: PSR-143 — only the editor's block IDs changed: keep updated_at and write no history
+            Issue.objects.filter(pk=issue.pk).update(**migration_description_fields(issue_serializer.validated_data))
+        elif issue_serializer:
             issue_serializer.save()
 
-            # Check if the update is a migration description update
-            is_migration_description_update = skip_activity and is_description_update
             # Log all the updates
-            if not is_migration_description_update:
-                if issue is not None:
-                    issue_activity.delay(
-                        type="issue.activity.updated",
-                        requested_data=issue_requested_data,
-                        actor_id=str(request.user.id),
-                        issue_id=str(issue.id),
-                        project_id=str(project_id),
-                        current_instance=issue_current_instance,
-                        epoch=int(timezone.now().timestamp()),
-                        notification=True,
-                        origin=base_host(request=request, is_app=True),
-                        intake=str(intake_issue.id),
-                    )
-                    # updated issue description version
-                    issue_description_version_task.delay(
-                        updated_issue=issue_current_instance,
-                        issue_id=str(pk),
-                        user_id=request.user.id,
-                    )
+            issue_activity.delay(
+                type="issue.activity.updated",
+                requested_data=issue_requested_data,
+                actor_id=str(request.user.id),
+                issue_id=str(issue.id),
+                project_id=str(project_id),
+                current_instance=issue_current_instance,
+                epoch=int(timezone.now().timestamp()),
+                notification=True,
+                origin=base_host(request=request, is_app=True),
+                intake=str(intake_issue.id),
+            )
+            # updated issue description version
+            issue_description_version_task.delay(
+                updated_issue=issue_current_instance,
+                issue_id=str(pk),
+                user_id=request.user.id,
+            )
 
         if intake_serializer:
             intake_serializer.save()

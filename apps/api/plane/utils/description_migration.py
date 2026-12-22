@@ -24,10 +24,16 @@
 #     - the editor's default ``class`` tokens for that tag (bound per tag below, with file:line);
 #     - the editor's default attribute values (link target/rel, image size/alignment, inline-code
 #       spellcheck), which are the values the editor renders anyway when the attribute is absent;
-#     - a ``<p>`` around the leading inline content of a ``<li>``.
+#     - a ``<p>`` around the leading inline content of a list item, table cell, quote or callout;
+#     - the structural rewrites captured from the real editor on old-style HTML (see the fixtures in
+#       plane/tests/unit/utils/editor_migration_captures.json): ``<b>``/``<i>``/``<del>``/``<strike>`` renamed,
+#       a newline in running text shown as ``<br>``, one trailing newline of a code block dropped, the
+#       checkbox wrapper of a task item, the ``div`` form of ``<hr>``, one ``<tbody>`` per table, and the
+#       default cell, row, list, image and callout attributes.
 #   Every attribute the stored document has must survive unchanged; nothing may be removed.
 # Anything else, or any doubt, is a real edit and is saved the normal way (a harmless timestamp bump).
 
+import re
 from html.parser import HTMLParser
 
 from plane.utils.html_processor import strip_tags
@@ -197,6 +203,30 @@ EDITOR_DEFAULT_ATTRIBUTES = {
 }
 
 
+# Old tag -> the tag the editor writes for the same mark.
+TAG_ALIASES = {"b": "strong", "i": "em", "del": "s", "strike": "s"}
+
+# Tags whose bare inline content the editor wraps in a paragraph (callout ``div`` too, see _wraps_content).
+WRAPPING_TAGS = frozenset({"li", "td", "th", "blockquote"})
+
+CALLOUT_TYPE = "callout-component"
+
+# extensions/callout/utils.ts DEFAULT_CALLOUT_BLOCK_ATTRIBUTES
+CALLOUT_DEFAULT_ATTRIBUTES = {
+    "data-emoji-unicode": "128161",
+    "data-emoji-url": "https://cdn.jsdelivr.net/npm/emoji-datasource-apple/img/apple/64/1f4a1.png",
+    "data-logo-in-use": "emoji",
+}
+
+# extensions/table/table-cell.ts: a cell with no width gets this width for each column it spans.
+DEFAULT_COLUMN_WIDTH = "150"
+# Far above any real table; keeps a hostile colspan from building a huge string.
+MAX_COLSPAN = 100
+
+_HEX_COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}){1,2}")
+_EDITOR_COLOR_VARIABLE = re.compile(r"var\(--editor-colors-[a-z-]+-(?:background|text)\)")
+
+
 class UnsupportedHTML(Exception):
     """The document uses markup the check does not reason about: take the normal save path."""
 
@@ -306,56 +336,255 @@ def _class_tokens(element: _Element) -> set:
     return {token for token in value.split(" ") if token}
 
 
-def _editor_adds_attribute(element: _Element, name: str, value: str) -> bool:
+def _is_task_item(element: _Element) -> bool:
+    return element.tag == "li" and element.attrs.get("data-type") == "taskItem"
+
+
+def _is_callout(element: _Element) -> bool:
+    return element.tag == "div" and element.attrs.get("data-block-type") == CALLOUT_TYPE
+
+
+def _becomes_tight_list(old: _Element) -> bool:
+    """A list whose items hold no paragraph of their own is a "tight" list to the editor."""
+    if old.tag not in ("ul", "ol") or "data-type" in old.attrs:
+        return False
+    items = [child for child in old.children if isinstance(child, _Element) and child.tag == "li"]
+    return bool(items) and not any(
+        isinstance(node, _Element) and node.tag == "p" for item in items for node in item.children
+    )
+
+
+def _css_color(value):
+    """The colour as the browser writes it into ``style``, or None when this check does not know it."""
+    if value is None:
+        return None
+    if _EDITOR_COLOR_VARIABLE.fullmatch(value):
+        return value
+    if not _HEX_COLOR.fullmatch(value):
+        return None
+    digits = value[1:] if len(value) == 7 else "".join(char * 2 for char in value[1:])
+    red, green, blue = (int(digits[index : index + 2], 16) for index in (0, 2, 4))
+    return f"rgb({red}, {green}, {blue})"
+
+
+def _style_declarations(value: str) -> list:
+    """``style`` without its spacing, so "a: b;" and "a:b" (the sanitiser's form) compare equal."""
+    return [
+        tuple(part.strip() for part in declaration.split(":", 1))
+        for declaration in value.split(";")
+        if declaration.strip()
+    ]
+
+
+def _table_style(old: _Element) -> list:
+    """The ``style`` the editor renders for a stored row or cell (table-row.ts, table-cell.ts)."""
+    background = _css_color(old.attrs.get("background"))
+    text = _css_color(old.attrs.get("textcolor"))
+    declarations = []
+    if background:
+        declarations.append(("background-color", background))
+    # A row only takes its text colour together with a background; a cell takes each on its own.
+    if text and (background or old.tag != "tr"):
+        declarations.append(("color", text))
+    return declarations
+
+
+def _editor_adds_attribute(old: _Element, new: _Element, name: str, value: str) -> bool:
+    tag = new.tag
     if name == "data-id":
-        return element.tag in DATA_ID_TAGS and value != ""
-    return value in EDITOR_DEFAULT_ATTRIBUTES.get((element.tag, name), ())
+        return tag in DATA_ID_TAGS and value != ""
+    if name == "data-tight":
+        return value == "true" and _becomes_tight_list(old)
+    if name == "data-checked":
+        return value == "false" and _is_task_item(new)
+    if name == "id":
+        # The custom image and the callout repeat their new block id in ``id``.
+        return (tag == "image-component" or _is_callout(old)) and value == new.attrs.get("data-id")
+    if name in CALLOUT_DEFAULT_ATTRIBUTES:
+        return _is_callout(old) and value == CALLOUT_DEFAULT_ATTRIBUTES[name]
+    if name == "style" and tag in ("tr", "td", "th"):
+        expected = _table_style(old)
+        # Only a row is written with an empty style; a cell with no colour has no style at all.
+        return (bool(expected) or tag == "tr") and _style_declarations(value) == expected
+    if tag in ("td", "th"):
+        if name in ("colspan", "rowspan"):
+            return value == "1"
+        if name == "colwidth":
+            span = new.attrs.get("colspan", "1")
+            if not (span.isascii() and span.isdigit() and 0 < int(span) <= MAX_COLSPAN):
+                return False
+            return value == ",".join([DEFAULT_COLUMN_WIDTH] * int(span))
+        if name == "background":
+            return tag == "th" and value == "none"
+    return value in EDITOR_DEFAULT_ATTRIBUTES.get((tag, name), ())
 
 
 def _same_attrs(old: _Element, new: _Element) -> bool:
     """``new`` keeps every attribute of ``old`` unchanged and adds only what the editor adds to that tag."""
     for name, value in old.attrs.items():
-        if name != "class" and new.attrs.get(name) != value:
+        if name == "class":
+            continue
+        if name not in new.attrs:
+            return False
+        if name == "style":
+            if _style_declarations(new.attrs[name]) != _style_declarations(value):
+                return False
+        elif new.attrs[name] != value:
             return False
     for name, value in new.attrs.items():
-        if name != "class" and name not in old.attrs and not _editor_adds_attribute(new, name, value):
+        if name != "class" and name not in old.attrs and not _editor_adds_attribute(old, new, name, value):
             return False
     old_tokens, new_tokens = _class_tokens(old), _class_tokens(new)
     allowed = EDITOR_CLASS_TOKENS.get((new.tag, new.attrs.get("data-type")), frozenset())
+    if _becomes_tight_list(old):
+        allowed = allowed | {"tight"}
     return old_tokens <= new_tokens and (new_tokens - old_tokens) <= allowed
 
 
 def _same_node(old, new) -> bool:
     if isinstance(old, str) or isinstance(new, str):
         return isinstance(old, str) and isinstance(new, str) and old == new
-    if old.tag != new.tag or not _same_attrs(old, new):
+    if old.tag == "hr" and new.tag == "div":
+        return _same_horizontal_rule(old, new)
+    if TAG_ALIASES.get(old.tag, old.tag) != new.tag or not _same_attrs(old, new):
         return False
     old_children, new_children = _significant(old), _significant(new)
     if _same_sequence(old_children, new_children):
         return True
-    return old.tag == "li" and _same_wrapped_list_item(old_children, new_children)
+    if new.tag in ("pre", "code"):
+        # Text in code is exact, apart from the last newline of a code block.
+        return new.tag == "pre" and _same_code_block(old_children, new_children)
+    if _same_sequence(_show_newlines(old_children), new_children):
+        return True
+    if _is_task_item(new) and _same_task_item(new, old_children, new_children):
+        return True
+    if new.tag == "table":
+        return _same_table(old_children, new_children)
+    if new.tag == "div" and new.attrs.get("data-type") == "horizontalRule":
+        return not old_children and _is_rule_body(new_children)
+    return _wraps_content(old) and _same_wrapped_content(old.tag, old_children, new_children)
 
 
 def _same_sequence(old_children: list, new_children: list) -> bool:
     return len(old_children) == len(new_children) and all(map(_same_node, old_children, new_children))
 
 
-def _same_wrapped_list_item(old_children: list, new_children: list) -> bool:
-    """The editor wraps the leading inline content of a list item in a paragraph:
+def _show_newlines(children: list) -> list:
+    """The editor shows a newline in running text as ``<br>``, and drops one that directly follows a ``<br>``."""
+    result = []
+    for child in children:
+        if not isinstance(child, str):
+            result.append(child)
+            continue
+        if result and isinstance(result[-1], _Element) and result[-1].tag == "br":
+            child = child.removeprefix("\n")
+        for index, line in enumerate(child.split("\n")):
+            if index:
+                result.append(_Element("br", {}))
+            if line:
+                result.append(line)
+    return result
+
+
+def _same_code_block(old_children: list, new_children: list) -> bool:
+    """``<pre><code>x\n</code></pre>`` is written back as ``<pre><code>x</code></pre>``."""
+    if len(old_children) != 1 or len(new_children) != 1:
+        return False
+    old, new = old_children[0], new_children[0]
+    if not (isinstance(old, _Element) and isinstance(new, _Element) and old.tag == new.tag == "code"):
+        return False
+    if len(old.children) != 1 or not isinstance(old.children[0], str) or not old.children[0].endswith("\n"):
+        return False
+    return _same_attrs(old, new) and new.children == [old.children[0][:-1]]
+
+
+def _wraps_content(old: _Element) -> bool:
+    return old.tag in WRAPPING_TAGS or _is_callout(old)
+
+
+def _same_wrapped_content(tag: str, old_children: list, new_children: list) -> bool:
+    """The editor wraps leading inline content in a paragraph:
     ``<li>a<ul>..</ul></li>`` becomes ``<li><p>a</p><ul>..</ul></li>``."""
     run = 0
     while run < len(old_children) and _is_inline(old_children[run]):
         run += 1
-    if run == 0 or not new_children:
+    if not new_children:
+        return False
+    # An empty table cell gets an empty paragraph.
+    if run == 0 and (old_children or tag not in ("td", "th")):
         return False
     paragraph = new_children[0]
     if not isinstance(paragraph, _Element) or paragraph.tag != "p":
         return False
     if not _same_attrs(_Element("p", {}), paragraph):
         return False
-    return _same_sequence(old_children[:run], _significant(paragraph)) and _same_sequence(
+    content = _significant(paragraph)
+    leading = old_children[:run]
+    return (_same_sequence(leading, content) or _same_sequence(_show_newlines(leading), content)) and _same_sequence(
         old_children[run:], new_children[1:]
     )
+
+
+def _is_bare(node, tag: str) -> bool:
+    return isinstance(node, _Element) and node.tag == tag and not node.attrs
+
+
+def _same_task_item(new: _Element, old_children: list, new_children: list) -> bool:
+    """``<li data-type="taskItem">x</li>`` gets the checkbox ``<label>`` and a ``<div>`` around its content."""
+    if len(new_children) != 2 or not (_is_bare(new_children[0], "label") and _is_bare(new_children[1], "div")):
+        return False
+    label, body = new_children
+    if len(label.children) != 2 or not _is_bare(label.children[1], "span") or label.children[1].children:
+        return False
+    checkbox = label.children[0]
+    if not isinstance(checkbox, _Element) or checkbox.tag != "input":
+        return False
+    attrs = dict(checkbox.attrs)
+    # The box must show exactly the state the item stores.
+    ticked = attrs.pop("checked", None)
+    if (ticked is not None) != (new.attrs.get("data-checked") == "true") or ticked not in (None, "", "checked"):
+        return False
+    if attrs != {"type": "checkbox"}:
+        return False
+    content = _significant(body)
+    return _same_sequence(old_children, content) or _same_wrapped_content("li", old_children, content)
+
+
+def _table_rows(children: list):
+    rows = []
+    for child in children:
+        if not isinstance(child, _Element):
+            return None
+        if child.tag == "tr":
+            rows.append(child)
+        elif child.tag in ("thead", "tbody") and not child.attrs:
+            section = _significant(child)
+            if not all(isinstance(row, _Element) and row.tag == "tr" for row in section):
+                return None
+            rows.extend(section)
+        else:
+            return None
+    return rows
+
+
+def _same_table(old_children: list, new_children: list) -> bool:
+    """The editor keeps every row, in order, inside a single ``<tbody>``."""
+    if len(new_children) != 1 or not _is_bare(new_children[0], "tbody"):
+        return False
+    rows = _table_rows(old_children)
+    return rows is not None and _same_sequence(rows, _significant(new_children[0]))
+
+
+def _is_rule_body(children: list) -> bool:
+    return len(children) == 1 and _is_bare(children[0], "div") and not children[0].children
+
+
+def _same_horizontal_rule(old: _Element, new: _Element) -> bool:
+    """``<hr>`` is written back as ``<div data-type="horizontalRule"><div></div></div>``."""
+    if old.attrs or new.attrs.get("data-type") != "horizontalRule":
+        return False
+    expected = _Element("div", {"data-type": "horizontalRule"})
+    return _same_attrs(expected, new) and _is_rule_body(_significant(new))
 
 
 def _same_description(old_html, new_html) -> bool:

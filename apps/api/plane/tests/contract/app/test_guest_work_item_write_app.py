@@ -563,11 +563,12 @@ class TestGuestIntake:
 
     def test_skip_activity_is_still_honoured_for_team_description_migrations(self, world, intake):
         issue = _issue("in intake", world.ga, world.admin)
+        Issue.objects.filter(pk=issue.pk).update(description_html="<p>x</p>")
         IntakeIssue.objects.create(intake=intake, project=world.ga, workspace=world.ws, issue=issue, status=-2)
         with mock.patch(f"{INTAKE_VIEWS}.issue_activity") as activity:
             r = world.c["admin"].patch(
                 self.url(world, issue),
-                {"issue": {"name": "migrated"}, "description_html": "<p>x</p>", "skip_activity": True},
+                {"issue": {"description_html": '<p data-id="blk-1">x</p>', "skip_activity": "true"}},
                 format="json",
             )
         assert r.status_code == status.HTTP_200_OK, getattr(r, "data", None)

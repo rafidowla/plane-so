@@ -674,8 +674,10 @@ class IssueViewSet(BaseViewSet):
         if error:
             return error
 
-        skip_activity = data.pop("skip_activity", False)
-        is_description_update = data.get("description_html") is not None
+        # FORK: PSR-143 — the flag only asks for the migration check below; it is read from the raw body because
+        # the guest allow-list drops it from ``data``. It never turns off history by itself.
+        skip_activity = request.data.get("skip_activity", False)
+        data.pop("skip_activity", None)
 
         issue = (
             queryset.annotate(
@@ -732,36 +734,33 @@ class IssueViewSet(BaseViewSet):
             # Read-only fields are ignored on save, so they are not reported as changes either.
             # FORK: guest-access PSR-119 — log the guest-filtered ``data``, not the raw request body
             accepted_data = writable_data(serializer, data)
-            # Check if the update is a migration description update
-            is_migration_description_update = skip_activity and is_description_update
             # Log all the updates
-            if not is_migration_description_update:
-                issue_activity.delay(
-                    type="issue.activity.updated",
-                    requested_data=json.dumps(accepted_data, cls=DjangoJSONEncoder),
-                    actor_id=str(request.user.id),
-                    issue_id=str(pk),
-                    project_id=str(project_id),
-                    current_instance=current_instance,
-                    epoch=int(timezone.now().timestamp()),
-                    notification=True,
-                    origin=base_host(request=request, is_app=True),
-                )
-                model_activity.delay(
-                    model_name="issue",
-                    model_id=str(serializer.data.get("id", None)),
-                    requested_data=accepted_data,
-                    current_instance=current_instance,
-                    actor_id=request.user.id,
-                    slug=slug,
-                    origin=base_host(request=request, is_app=True),
-                )
-                # updated issue description version
-                issue_description_version_task.delay(
-                    updated_issue=current_instance,
-                    issue_id=str(serializer.data.get("id", None)),
-                    user_id=request.user.id,
-                )
+            issue_activity.delay(
+                type="issue.activity.updated",
+                requested_data=json.dumps(accepted_data, cls=DjangoJSONEncoder),
+                actor_id=str(request.user.id),
+                issue_id=str(pk),
+                project_id=str(project_id),
+                current_instance=current_instance,
+                epoch=int(timezone.now().timestamp()),
+                notification=True,
+                origin=base_host(request=request, is_app=True),
+            )
+            model_activity.delay(
+                model_name="issue",
+                model_id=str(serializer.data.get("id", None)),
+                requested_data=accepted_data,
+                current_instance=current_instance,
+                actor_id=request.user.id,
+                slug=slug,
+                origin=base_host(request=request, is_app=True),
+            )
+            # updated issue description version
+            issue_description_version_task.delay(
+                updated_issue=current_instance,
+                issue_id=str(serializer.data.get("id", None)),
+                user_id=request.user.id,
+            )
             return Response(status=status.HTTP_204_NO_CONTENT)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 

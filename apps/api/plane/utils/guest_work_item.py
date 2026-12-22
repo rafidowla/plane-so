@@ -41,7 +41,8 @@ GUEST_WORK_ITEM_FIELDS = frozenset(
 )
 
 # Keys a Guest's body may carry that are dropped without error: the URL is authoritative for id / project,
-# ``skip_activity`` is the web editor's description-migration flag (guest edits always record activity), and
+# ``skip_activity`` is the web editor's description-migration flag (the update views read it from the raw body,
+# and it only has an effect when the server's own check agrees: utils/description_migration.py), and
 # ``sort_order`` is sent by kanban/spreadsheet drag-and-drop (``0`` is neither empty nor allowed, so it must be
 # listed). Ignored means dropped from the payload: it is never written.
 GUEST_IGNORED_FIELDS = frozenset({"id", "project_id", "project", "skip_activity", "sort_order"})
