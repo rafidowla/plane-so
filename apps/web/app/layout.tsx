@@ -18,7 +18,9 @@ const trailingSlashRedirectMiddleware: Route.ClientMiddlewareFunction = async ({
     // FORK: on a page load or Back/Forward the address bar already shows the slashless URL, so replace that
     // history entry; pushing would leave it behind and Back would land on it and redirect forward again.
     // For an in-app navigation the address bar still shows the previous page, which must not be replaced.
-    const isCurrentEntry = window.location.href.split("#")[0] === request.url;
+    // Compare path and query, not the text: the browser keeps a bare "?" that the router drops.
+    const { pathname, search } = new URL(request.url);
+    const isCurrentEntry = window.location.pathname === pathname && window.location.search === search;
     throw (isCurrentEntry ? replace : redirect)(canonical, { status: 308 });
   }
   return next();

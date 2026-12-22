@@ -81,6 +81,15 @@ for (const [label, address] of [
   });
 }
 
+// The browser keeps a bare "?" in the address, the router drops it: still the same history entry.
+test("an address ending in a bare ?: browser Back returns to the earlier page", async ({ page }) => {
+  await openPage(page, PREVIOUS);
+  await openInbox(page, `/${E2E_WS}/notifications?`);
+  await expectLocation(page, INBOX);
+  await page.goBack();
+  await expectLocation(page, PREVIOUS);
+});
+
 test("the slash redirect keeps the query string", async ({ page }) => {
   await openInbox(page, `/${E2E_WS}/notifications?a=1&b=two%20words`);
   await expectLocation(page, `${INBOX}?a=1&b=two%20words`);
