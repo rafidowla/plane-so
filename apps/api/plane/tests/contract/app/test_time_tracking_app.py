@@ -6,12 +6,14 @@
 self-service Jira import endpoints added by this fork."""
 
 import csv
+import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone as dt_timezone
+from unittest.mock import patch
 
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 from django.utils import timezone
 from freezegun import freeze_time
 from rest_framework import status
@@ -21,6 +23,7 @@ from plane.db.models import (
     Issue,
     IssueAssignee,
     IssueComment,
+    IssueDescriptionVersion,
     IssueWorklog,
     Project,
     ProjectIdentifier,
@@ -542,6 +545,39 @@ class TestTimerConcurrency:
         assert codes == [status.HTTP_201_CREATED, status.HTTP_404_NOT_FOUND, status.HTTP_404_NOT_FOUND]
         assert IssueWorklog.objects.filter(logged_by=tt["user"]).count() == 1
         assert WorklogTimer.objects.filter(user=tt["user"]).count() == 0
+
+    def test_start_does_not_deadlock_with_a_background_save(self, tt):
+        """A background job saving a row for the same user and work item, while a
+        start holds the user lock, must commit instead of deadlocking the start."""
+        slug, pid, iid = _ids(tt)
+        issue = Issue.objects.get(pk=iid)
+        user_locked, saved = threading.Event(), threading.Event()
+
+        def pause_before_issue_lock(*args):
+            user_locked.set()
+            saved.wait(timeout=2)  # times out only if the save is blocked by the user lock
+
+        def start():
+            with patch("plane.utils.time_tracking.stop_notice.mark_stop_notices_read", pause_before_issue_lock):
+                return self._client(tt["user"]).post(_timer_url(slug, pid, iid), {}, format="json").status_code
+
+        def background_save():
+            assert user_locked.wait(timeout=10)
+            with transaction.atomic():
+                IssueDescriptionVersion.objects.create(
+                    workspace_id=issue.workspace_id,
+                    project_id=issue.project_id,
+                    issue_id=issue.id,
+                    owned_by_id=tt["user"].id,
+                )
+            timer_visible = WorklogTimer.objects.filter(user=tt["user"]).exists()
+            saved.set()
+            return not timer_visible
+
+        started, saved_during_start = self._run_parallel([start, background_save])
+        assert started == status.HTTP_201_CREATED
+        assert saved_during_start  # committed while the start was still open
+        assert IssueDescriptionVersion.objects.filter(issue_id=iid).count() == 1
 
 
 @pytest.mark.contract

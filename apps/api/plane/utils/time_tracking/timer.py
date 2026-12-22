@@ -119,8 +119,13 @@ def lock_user_timers(user):
     two concurrent requests from the same user queue up, so there is never a window
     where two timers run (start/start), where a timer is stopped twice
     (stop/stop => duplicate worklogs) or where a start races a stop.
+
+    FOR NO KEY UPDATE, not FOR UPDATE: requests still queue behind each other, but
+    any other transaction inserting a row that references this user can commit. FOR
+    UPDATE blocked those foreign key checks, so a background save on the work item
+    (activity, description version) could deadlock with start_timer's issue lock.
     """
-    User.objects.select_for_update().only("id").get(pk=getattr(user, "pk", user))
+    User.objects.select_for_update(no_key=True).only("id").get(pk=getattr(user, "pk", user))
 
 
 class StoppedWorklogs(list):
