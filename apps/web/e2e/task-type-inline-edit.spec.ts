@@ -26,7 +26,15 @@ test("Task Type chip in the list view opens a picker and changes the value", asy
 
     // Picker opens with the property's options; pick Chore (menu items are
     // plain divs inside the shared Dropdown, not buttons).
+    // The chip updates before the save finishes, so wait for the save too.
+    const saved = page.waitForResponse(
+      (res) =>
+        res.request().method() === "POST" &&
+        res.url().includes("/work-item-properties/") &&
+        res.url().endsWith("/values/")
+    );
     await page.getByText("Chore", { exact: true }).last().click();
+    expect((await saved).ok(), "saving the new option failed").toBeTruthy();
 
     // The row's chip flips to Chore (and the API agrees).
     await expect(page.getByText("Chore", { exact: true }).first()).toBeVisible({ timeout: 10_000 });
