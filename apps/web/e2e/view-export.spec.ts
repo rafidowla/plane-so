@@ -107,8 +107,10 @@ test("the CSV file has the rows, order and columns of the table on screen", asyn
     await expect(tableRows).toHaveCount(3, { timeout: 30_000 });
     await expect(page.locator("table tbody tr").filter({ hasText: `export low ${stamp}` })).toHaveCount(0);
 
+    // Custom properties, such as the seeded "Task Type", come after these columns and are not exported.
+    const builtIn = ["State", "Priority", "Labels", "Due date"];
     const headers = (await page.locator("table thead th").allInnerTexts()).map((t) => t.trim()).filter(Boolean);
-    expect(headers.slice(1)).toEqual(["State", "Priority", "Labels", "Due date"]);
+    expect(headers.slice(1, 1 + builtIn.length)).toEqual(builtIn);
     const screen: string[][] = [];
     for (const row of await tableRows.all()) {
       // oxlint-disable-next-line no-await-in-loop -- rows are read in screen order
@@ -133,7 +135,7 @@ test("the CSV file has the rows, order and columns of the table on screen", asyn
 
     const [fileHeaders, ...fileRows] = parseCsv(unzipText(await download.body()));
     // The screen has one "Work items" column; the file splits it into the ID and the title.
-    expect(fileHeaders).toEqual(["ID", "Work item", ...headers.slice(1)]);
+    expect(fileHeaders).toEqual(["ID", "Work item", ...builtIn]);
     expect(fileRows).toHaveLength(screen.length);
     fileRows.forEach(([id, name, state, priority, labels], index) => {
       const [title, screenState, screenPriority, screenLabels] = screen[index];
