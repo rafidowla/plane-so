@@ -540,7 +540,7 @@ def notifications(
                             )
                         bulk_notifications.append(notification)
 
-            # new_mentions stays unfiltered: update_mentions_for_issue still records every mention
+            # new_mentions holds active, non-bot project members only (filtered above); hidden issues are skipped here
             for mention_id in new_mentions:
                 if mention_id != actor_id and not issue_hidden_from_guest_user(mention_id, project_id, issue_id):
                     preference = get_notification_preference(mention_id)
