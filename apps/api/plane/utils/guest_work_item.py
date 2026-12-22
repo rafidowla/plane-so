@@ -9,6 +9,7 @@ rules: an explicit field allow-list, own items only, no delete, and no client-fo
 """
 
 # Python imports
+from datetime import timedelta
 from uuid import UUID
 
 # Django imports
@@ -241,6 +242,15 @@ def audit_created_by(request, slug):
     if is_workspace_admin(request.user, slug):
         return request.data.get("created_by", request.user.id)
     return request.user.id
+
+
+# A client that stamps "now" itself may be a little behind the server; older than this is an import.
+BACK_DATED_AFTER = timedelta(minutes=5)
+
+
+def is_back_dated(created_at) -> bool:
+    """True when ``created_at`` (as stored) says the record was written well before now, as imports do."""
+    return created_at < timezone.now() - BACK_DATED_AFTER
 
 
 def audit_created_at(request, slug):

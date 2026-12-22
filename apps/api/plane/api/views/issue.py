@@ -99,6 +99,7 @@ from .guest_access import (  # FORK: guest-access — v1 enforces the same guest
 )
 from plane.utils.guest_work_item import (  # FORK: guest-access PSR-119 — guests raise/edit their own work items
     audit_created_at,
+    is_back_dated,
     audit_created_by,
     guest_archived_comment_denied,
     guest_delete_denied,
@@ -1714,14 +1715,19 @@ class IssueCommentListCreateAPIEndpoint(BaseAPIView):
             issue_comment.actor_id = created_by_id
             issue_comment.save(update_fields=["created_at", "created_by"])
 
+            # FORK: API comment notifications -- notify as the web app does. The full serializer carries the
+            # comment id (needed to find mentions); ``stored`` carries the saved date and author, not the raw body.
+            stored = IssueComment.objects.get(pk=issue_comment.pk)
             issue_activity.delay(
                 type="comment.activity.created",
-                requested_data=json.dumps(serializer.data, cls=DjangoJSONEncoder),
-                actor_id=str(issue_comment.created_by_id),
+                requested_data=json.dumps(IssueCommentSerializer(stored).data, cls=DjangoJSONEncoder),
+                actor_id=str(stored.created_by_id),
                 issue_id=str(self.kwargs.get("issue_id")),
                 project_id=str(self.kwargs.get("project_id")),
                 current_instance=None,
                 epoch=int(timezone.now().timestamp()),
+                notification=not is_back_dated(stored.created_at),
+                origin=base_host(request=request, is_app=True),
             )
 
             # Send the model activity
@@ -1893,6 +1899,8 @@ class IssueCommentDetailAPIEndpoint(BaseAPIView):
                 project_id=str(project_id),
                 current_instance=current_instance,
                 epoch=int(timezone.now().timestamp()),
+                notification=True,  # FORK: API comment notifications
+                origin=base_host(request=request, is_app=True),
             )
             # Send the model activity
             model_activity.delay(
@@ -1955,6 +1963,8 @@ class IssueCommentDetailAPIEndpoint(BaseAPIView):
             project_id=str(project_id),
             current_instance=current_instance,
             epoch=int(timezone.now().timestamp()),
+            notification=True,  # FORK: API comment notifications
+            origin=base_host(request=request, is_app=True),
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
