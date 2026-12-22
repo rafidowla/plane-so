@@ -32,7 +32,10 @@
 #       default cell, row, list, image and callout attributes.
 #   Every attribute the stored document has must survive unchanged; nothing may be removed.
 # Anything else, or any doubt, is a real edit and is saved the normal way (a harmless timestamp bump).
-# The comparison runs inside the request on user-written HTML, so its depth and total work are capped.
+# The comparison runs inside the request on user-written HTML, so what it may cost is capped before and
+# while it runs: the length of each document, the markup the parser is given (html.parser takes minutes on
+# some broken markup), the number of elements and attributes, the depth, and the total work. Over any cap
+# the save is a normal, recorded one.
 
 import re
 from html.parser import HTMLParser
@@ -226,10 +229,31 @@ MAX_COLSPAN = 100
 
 # Far above any real description (a list nested 40 deep is about 80 elements deep).
 MAX_DEPTH = 100
-# The comparison may look at both documents this many times over (plus a floor for very small ones) before it
-# gives up. A real first-open save needs only a few passes.
-WORK_PASSES = 8
-MIN_WORK = 10_000
+# A longer description is saved the normal way, unread. A 500x5 table or a 2,000 item list is about 0.4 MB
+# once the editor has added its IDs, and images are stored as files, not in the text.
+MAX_DESCRIPTION_LENGTH = 1_000_000
+# Elements plus attributes in one document. That table is about 20,000 and reading costs a few
+# microseconds each, so this bounds the parse where the length alone would not (a quarter of a million
+# ``<br>`` fit in it).
+MAX_NODES = 60_000
+# The whole comparison gives up after this many units. A unit is one node or attribute looked at, or
+# CHARACTERS_PER_UNIT characters of text. The first open of that table takes about 100,000.
+MAX_WORK = 400_000
+CHARACTERS_PER_UNIT = 16
+
+# The only markup the parser is given: every "<" starts a complete start or end tag. The quantifiers are
+# possessive, so a match never backtracks.
+_COMPLETE_TAG = re.compile(
+    r"""<(?:
+        /[a-zA-Z][a-zA-Z0-9:_-]*+[ \t\n\r\f]*+
+      | [a-zA-Z][a-zA-Z0-9:_-]*+
+        (?:[ \t\n\r\f]++[^ \t\n\r\f"'<>/=]++
+           (?:[ \t\n\r\f]*+=[ \t\n\r\f]*+(?:"[^"]*+"|'[^']*+'|[^ \t\n\r\f"'=<>`]++))?+
+        )*+
+        [ \t\n\r\f]*+/?+
+    )>""",
+    re.VERBOSE,
+)
 
 # The editor's block IDs are uuidv4() strings (packages/editor/src/extensions/unique-id/).
 _BLOCK_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -258,10 +282,14 @@ class _StrictTreeBuilder(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.root = _Element("#root", {})
         self._stack = [self.root]
+        self._nodes = 0
 
     def handle_starttag(self, tag, attrs):
         if tag in UNSUPPORTED_TAGS:
             raise UnsupportedHTML(f"unsupported tag <{tag}>")
+        self._nodes += 1 + len(attrs)
+        if self._nodes > MAX_NODES:
+            raise UnsupportedHTML("too much markup")
         names = [name for name, _ in attrs]
         if len(set(names)) != len(names):
             # html.parser keeps the last duplicate, a browser keeps the first.
@@ -310,10 +338,22 @@ class _StrictTreeBuilder(HTMLParser):
         return self.root
 
 
+def _require_complete_tags(html: str) -> None:
+    """Raise unless every "<" starts a complete tag, in one pass over ``html``."""
+    position = html.find("<")
+    while position >= 0:
+        tag = _COMPLETE_TAG.match(html, position)
+        if tag is None:
+            raise UnsupportedHTML('a "<" that is not a complete tag')
+        position = html.find("<", tag.end())
+
+
 def parse_description(html) -> _Element:
     """Parse ``html`` into a plain tree. Raises ``UnsupportedHTML`` for markup the check refuses."""
+    html = html or ""
+    _require_complete_tags(html)
     builder = _StrictTreeBuilder()
-    builder.feed(html or "")
+    builder.feed(html)
     return builder.finish()
 
 
@@ -325,12 +365,11 @@ def _is_inline(node) -> bool:
     return isinstance(node, str) or node.tag not in BLOCK_TAGS
 
 
-def _significant(parent: _Element) -> list:
-    """The children of ``parent`` without whitespace that sits between blocks in a block container."""
-    children = parent.children
+def _without_layout_whitespace(tag: str, children: list) -> list:
+    """``children`` of a ``tag`` without whitespace that sits between blocks in a block container."""
     result = []
     for index, child in enumerate(children):
-        if isinstance(child, str) and parent.tag in BLOCK_CONTAINER_TAGS and child.strip(HTML_WHITESPACE) == "":
+        if isinstance(child, str) and tag in BLOCK_CONTAINER_TAGS and child.strip(HTML_WHITESPACE) == "":
             prev = children[index - 1] if index > 0 else None
             nxt = children[index + 1] if index + 1 < len(children) else None
             prev_ok = prev is None or _is_block(prev)
@@ -339,6 +378,73 @@ def _significant(parent: _Element) -> list:
                 continue
         result.append(child)
     return result
+
+
+class _WorkBudget:
+    """One comparison: what it may still cost, and what it has already worked out.
+
+    The helpers below look into an element's children and attributes only through this object, so each look
+    is paid for where it happens (tag, one attribute by name and "is it empty" are free). Running out raises,
+    which ends the whole comparison.
+
+    Several rewrites are tried one after another at the same element and reach the same nodes again, so the
+    answer for a pair of elements is kept: without it the work multiplies with each level of nesting. The
+    caches are keyed by the elements themselves (never by ``id()``), which keeps them alive, so an answer
+    cannot be handed to a newer element.
+    """
+
+    def __init__(self, limit: int):
+        self.left = limit
+        self.verdicts = {}  # (stored element, new element) -> bool
+        self._significant = {}  # element -> its significant children
+        self._tight = {}  # element -> bool
+        self._shown = {}  # (element, how many of its significant children) -> those with newlines shown
+
+    def spend(self, amount: int) -> None:
+        self.left -= amount
+        if self.left < 0:
+            raise UnsupportedHTML("too much work to compare")
+
+    def read(self, nodes: list) -> list:
+        """Pay for one pass over sibling nodes and their text."""
+        characters = sum(len(node) for node in nodes if isinstance(node, str))
+        self.spend(1 + len(nodes) + characters // CHARACTERS_PER_UNIT)
+        return nodes
+
+    def children(self, element: _Element) -> list:
+        return self.read(element.children)
+
+    def attrs(self, element: _Element) -> dict:
+        characters = len(element.tag) + sum(len(name) + len(value) for name, value in element.attrs.items())
+        self.spend(1 + len(element.attrs) + characters // CHARACTERS_PER_UNIT)
+        return element.attrs
+
+    def significant(self, element: _Element) -> list:
+        """The children that count (see ``_without_layout_whitespace``)."""
+        result = self._significant.get(element)
+        if result is None:
+            result = self._significant[element] = _without_layout_whitespace(element.tag, self.children(element))
+        return self.read(result)
+
+    def becomes_tight_list(self, old: _Element) -> bool:
+        """A list whose items hold no paragraph of their own is a "tight" list to the editor."""
+        if old.tag not in ("ul", "ol") or "data-type" in old.attrs:
+            return False
+        if old not in self._tight:
+            items = [child for child in self.children(old) if isinstance(child, _Element) and child.tag == "li"]
+            self._tight[old] = bool(items) and not any(
+                isinstance(node, _Element) and node.tag == "p" for item in items for node in self.children(item)
+            )
+        return self._tight[old]
+
+    def shown_newlines(self, old: _Element, leading: list) -> list:
+        """``_show_newlines`` of ``leading``, which is the start of ``old``'s significant children."""
+        key = (old, len(leading))
+        if key not in self._shown:
+            # Each newline becomes an element: pay before making them.
+            self.spend(sum(child.count("\n") for child in self.read(leading) if isinstance(child, str)))
+            self._shown[key] = _show_newlines(leading)
+        return self.read(self._shown[key])
 
 
 def _class_tokens(element: _Element) -> set:
@@ -355,16 +461,6 @@ def _is_task_item(element: _Element) -> bool:
 
 def _is_callout(element: _Element) -> bool:
     return element.tag == "div" and element.attrs.get("data-block-type") == CALLOUT_TYPE
-
-
-def _becomes_tight_list(old: _Element) -> bool:
-    """A list whose items hold no paragraph of their own is a "tight" list to the editor."""
-    if old.tag not in ("ul", "ol") or "data-type" in old.attrs:
-        return False
-    items = [child for child in old.children if isinstance(child, _Element) and child.tag == "li"]
-    return bool(items) and not any(
-        isinstance(node, _Element) and node.tag == "p" for item in items for node in item.children
-    )
 
 
 def _css_color(value):
@@ -402,12 +498,12 @@ def _table_style(old: _Element) -> list:
     return declarations
 
 
-def _editor_adds_attribute(old: _Element, new: _Element, name: str, value: str) -> bool:
+def _editor_adds_attribute(old: _Element, new: _Element, name: str, value: str, work: _WorkBudget) -> bool:
     tag = new.tag
     if name == "data-id":
         return tag in DATA_ID_TAGS and _BLOCK_ID.fullmatch(value) is not None
     if name == "data-tight":
-        return value == "true" and _becomes_tight_list(old)
+        return value == "true" and work.becomes_tight_list(old)
     if name == "data-checked":
         return value == "false" and _is_task_item(new)
     if name == "id":
@@ -432,104 +528,78 @@ def _editor_adds_attribute(old: _Element, new: _Element, name: str, value: str) 
     return value in EDITOR_DEFAULT_ATTRIBUTES.get((tag, name), ())
 
 
-def _same_attrs(old: _Element, new: _Element) -> bool:
+def _same_attrs(old: _Element, new: _Element, work: _WorkBudget) -> bool:
     """``new`` keeps every attribute of ``old`` unchanged and adds only what the editor adds to that tag."""
-    for name, value in old.attrs.items():
+    old_attrs, new_attrs = work.attrs(old), work.attrs(new)
+    for name, value in old_attrs.items():
         if name == "class":
             continue
-        if name not in new.attrs:
+        if name not in new_attrs:
             return False
         if name == "style":
-            if _style_declarations(new.attrs[name]) != _style_declarations(value):
+            if _style_declarations(new_attrs[name]) != _style_declarations(value):
                 return False
-        elif new.attrs[name] != value:
+        elif new_attrs[name] != value:
             return False
-    for name, value in new.attrs.items():
-        if name != "class" and name not in old.attrs and not _editor_adds_attribute(old, new, name, value):
+    for name, value in new_attrs.items():
+        if name != "class" and name not in old_attrs and not _editor_adds_attribute(old, new, name, value, work):
             return False
     old_tokens, new_tokens = _class_tokens(old), _class_tokens(new)
-    allowed = EDITOR_CLASS_TOKENS.get((new.tag, new.attrs.get("data-type")), frozenset())
-    if _becomes_tight_list(old):
+    allowed = EDITOR_CLASS_TOKENS.get((new.tag, new_attrs.get("data-type")), frozenset())
+    if work.becomes_tight_list(old):
         allowed = allowed | {"tight"}
     return old_tokens <= new_tokens and (new_tokens - old_tokens) <= allowed
 
 
-def _size(element: _Element) -> int:
-    """How much there is to read in ``element`` itself: its attributes, text and child slots."""
-    return (
-        1
-        + sum(len(value) for value in element.attrs.values())
-        + sum(len(child) if isinstance(child, str) else 1 for child in element.children)
-    )
-
-
-def _document_size(root: _Element) -> int:
-    total, pending = 0, [root]
-    while pending:
-        element = pending.pop()
-        total += _size(element)
-        pending.extend(child for child in element.children if isinstance(child, _Element))
-    return total
-
-
-class _WorkBudget:
-    """Caps the work of one comparison.
-
-    Several rewrites are tried one after another at the same element, so without a cap a crafted document could
-    double the work with each level of nesting. Running out raises, which ends the whole comparison.
-    """
-
-    def __init__(self, limit: int):
-        self.left = limit
-
-    def spend(self, element: _Element) -> None:
-        # One comparison reads the element and, for some rewrites, its children too.
-        self.left -= _size(element) + sum(_size(child) for child in element.children if isinstance(child, _Element))
-        if self.left < 0:
-            raise UnsupportedHTML("too much work to compare")
-
-
-def _same_node(old, new, budget: _WorkBudget) -> bool:
+def _same_node(old, new, work: _WorkBudget) -> bool:
     if isinstance(old, str) or isinstance(new, str):
         return isinstance(old, str) and isinstance(new, str) and old == new
-    budget.spend(old)
-    budget.spend(new)
+    pair = (old, new)
+    verdict = work.verdicts.get(pair)
+    if verdict is None:
+        verdict = work.verdicts[pair] = _same_element(old, new, work)
+    return verdict
+
+
+def _same_element(old: _Element, new: _Element, work: _WorkBudget) -> bool:
     if old.tag == "hr" and new.tag == "div":
-        return _same_horizontal_rule(old, new)
-    if TAG_ALIASES.get(old.tag, old.tag) != new.tag or not _same_attrs(old, new):
+        return _same_horizontal_rule(old, new, work)
+    if TAG_ALIASES.get(old.tag, old.tag) != new.tag or not _same_attrs(old, new, work):
         return False
-    old_children, new_children = _significant(old), _significant(new)
-    if _same_sequence(old_children, new_children, budget):
+    old_children, new_children = work.significant(old), work.significant(new)
+    if _same_sequence(old_children, new_children, work):
         return True
     if new.tag in ("pre", "code"):
         # Text in code is exact, apart from the last newline of a code block.
-        return new.tag == "pre" and _same_code_block(old_children, new_children)
-    if _same_with_shown_newlines(old_children, new_children, budget):
+        return new.tag == "pre" and _same_code_block(old_children, new_children, work)
+    if _same_with_shown_newlines(old, old_children, new_children, work):
         return True
-    if _is_task_item(new) and _same_task_item(new, old_children, new_children, budget):
+    if _is_task_item(new) and _same_task_item(old, new, old_children, new_children, work):
         return True
     if new.tag == "table":
-        return _same_table(old_children, new_children, budget)
+        return _same_table(old_children, new_children, work)
     if new.tag == "div" and new.attrs.get("data-type") == "horizontalRule":
         return not old_children and _is_rule_body(new_children)
-    return _wraps_content(old) and _same_wrapped_content(old.tag, old_children, new_children, budget)
+    return _wraps_content(old) and _same_wrapped_content(old, old_children, new_children, work)
 
 
-def _same_sequence(old_children: list, new_children: list, budget: _WorkBudget) -> bool:
+def _same_sequence(old_children: list, new_children: list, work: _WorkBudget) -> bool:
     if len(old_children) != len(new_children):
         return False
+    work.read(old_children)
+    work.read(new_children)
     # Text is cheap to compare: settle it first, before descending into any element.
     for old, new in zip(old_children, new_children):
         if (isinstance(old, str) or isinstance(new, str)) and old != new:
             return False
-    return all(_same_node(old, new, budget) for old, new in zip(old_children, new_children))
+    return all(_same_node(old, new, work) for old, new in zip(old_children, new_children))
 
 
-def _same_with_shown_newlines(old_children: list, new_children: list, budget: _WorkBudget) -> bool:
+def _same_with_shown_newlines(old: _Element, leading: list, new_children: list, work: _WorkBudget) -> bool:
     # Without a newline the two readings are identical, and that one was already compared.
-    if not any(isinstance(child, str) and "\n" in child for child in old_children):
+    if not any(isinstance(child, str) and "\n" in child for child in work.read(leading)):
         return False
-    return _same_sequence(_show_newlines(old_children), new_children, budget)
+    return _same_sequence(work.shown_newlines(old, leading), new_children, work)
 
 
 def _show_newlines(children: list) -> list:
@@ -549,79 +619,83 @@ def _show_newlines(children: list) -> list:
     return result
 
 
-def _same_code_block(old_children: list, new_children: list) -> bool:
+def _same_code_block(old_children: list, new_children: list, work: _WorkBudget) -> bool:
     """``<pre><code>x\n</code></pre>`` is written back as ``<pre><code>x</code></pre>``."""
     if len(old_children) != 1 or len(new_children) != 1:
         return False
     old, new = old_children[0], new_children[0]
     if not (isinstance(old, _Element) and isinstance(new, _Element) and old.tag == new.tag == "code"):
         return False
-    if len(old.children) != 1 or not isinstance(old.children[0], str) or not old.children[0].endswith("\n"):
+    text = work.children(old)
+    if len(text) != 1 or not isinstance(text[0], str) or not text[0].endswith("\n"):
         return False
-    return _same_attrs(old, new) and new.children == [old.children[0][:-1]]
+    return _same_attrs(old, new, work) and work.children(new) == [text[0][:-1]]
 
 
 def _wraps_content(old: _Element) -> bool:
     return old.tag in WRAPPING_TAGS or _is_callout(old)
 
 
-def _same_wrapped_content(tag: str, old_children: list, new_children: list, budget: _WorkBudget) -> bool:
+def _same_wrapped_content(old: _Element, old_children: list, new_children: list, work: _WorkBudget) -> bool:
     """The editor wraps leading inline content in a paragraph:
     ``<li>a<ul>..</ul></li>`` becomes ``<li><p>a</p><ul>..</ul></li>``."""
+    work.read(old_children)
+    work.read(new_children)
     run = 0
     while run < len(old_children) and _is_inline(old_children[run]):
         run += 1
     if not new_children:
         return False
     # An empty table cell gets an empty paragraph.
-    if run == 0 and (old_children or tag not in ("td", "th")):
+    if run == 0 and (old_children or old.tag not in ("td", "th")):
         return False
     paragraph = new_children[0]
     if not isinstance(paragraph, _Element) or paragraph.tag != "p":
         return False
-    if not _same_attrs(_Element("p", {}), paragraph):
+    if not _same_attrs(_BARE_PARAGRAPH, paragraph, work):
         return False
-    content = _significant(paragraph)
+    content = work.significant(paragraph)
     leading = old_children[:run]
     return (
-        _same_sequence(leading, content, budget) or _same_with_shown_newlines(leading, content, budget)
-    ) and _same_sequence(old_children[run:], new_children[1:], budget)
+        _same_sequence(leading, content, work) or _same_with_shown_newlines(old, leading, content, work)
+    ) and _same_sequence(old_children[run:], new_children[1:], work)
 
 
 def _is_bare(node, tag: str) -> bool:
     return isinstance(node, _Element) and node.tag == tag and not node.attrs
 
 
-def _same_task_item(new: _Element, old_children: list, new_children: list, budget: _WorkBudget) -> bool:
+def _same_task_item(old: _Element, new: _Element, old_children: list, new_children: list, work: _WorkBudget) -> bool:
     """``<li data-type="taskItem">x</li>`` gets the checkbox ``<label>`` and a ``<div>`` around its content."""
     if len(new_children) != 2 or not (_is_bare(new_children[0], "label") and _is_bare(new_children[1], "div")):
         return False
     label, body = new_children
-    if len(label.children) != 2 or not _is_bare(label.children[1], "span") or label.children[1].children:
+    parts = work.children(label)
+    if len(parts) != 2 or not _is_bare(parts[1], "span") or parts[1].children:
         return False
-    checkbox = label.children[0]
+    checkbox = parts[0]
     if not isinstance(checkbox, _Element) or checkbox.tag != "input":
         return False
-    attrs = dict(checkbox.attrs)
+    attrs = dict(work.attrs(checkbox))
     # The box must show exactly the state the item stores.
     ticked = attrs.pop("checked", None)
     if (ticked is not None) != (new.attrs.get("data-checked") == "true") or ticked not in (None, "", "checked"):
         return False
     if attrs != {"type": "checkbox"}:
         return False
-    content = _significant(body)
-    return _same_sequence(old_children, content, budget) or _same_wrapped_content("li", old_children, content, budget)
+    content = work.significant(body)
+    return _same_sequence(old_children, content, work) or _same_wrapped_content(old, old_children, content, work)
 
 
-def _table_rows(children: list):
+def _table_rows(children: list, work: _WorkBudget):
     rows = []
-    for child in children:
+    for child in work.read(children):
         if not isinstance(child, _Element):
             return None
         if child.tag == "tr":
             rows.append(child)
         elif child.tag in ("thead", "tbody") and not child.attrs:
-            section = _significant(child)
+            section = work.significant(child)
             if not all(isinstance(row, _Element) and row.tag == "tr" for row in section):
                 return None
             rows.extend(section)
@@ -630,35 +704,42 @@ def _table_rows(children: list):
     return rows
 
 
-def _same_table(old_children: list, new_children: list, budget: _WorkBudget) -> bool:
+def _same_table(old_children: list, new_children: list, work: _WorkBudget) -> bool:
     """The editor keeps every row, in order, inside a single ``<tbody>``."""
     if len(new_children) != 1 or not _is_bare(new_children[0], "tbody"):
         return False
-    rows = _table_rows(old_children)
-    return rows is not None and _same_sequence(rows, _significant(new_children[0]), budget)
+    rows = _table_rows(old_children, work)
+    return rows is not None and _same_sequence(rows, work.significant(new_children[0]), work)
 
 
 def _is_rule_body(children: list) -> bool:
     return len(children) == 1 and _is_bare(children[0], "div") and not children[0].children
 
 
-def _same_horizontal_rule(old: _Element, new: _Element) -> bool:
+def _same_horizontal_rule(old: _Element, new: _Element, work: _WorkBudget) -> bool:
     """``<hr>`` is written back as ``<div data-type="horizontalRule"><div></div></div>``."""
     if old.attrs or new.attrs.get("data-type") != "horizontalRule":
         return False
-    expected = _Element("div", {"data-type": "horizontalRule"})
-    return _same_attrs(expected, new) and _is_rule_body(_significant(new))
+    return _same_attrs(_BARE_RULE, new, work) and _is_rule_body(work.significant(new))
+
+
+# What the editor's additions are measured against where the stored document has no element of its own.
+_BARE_PARAGRAPH = _Element("p", {})
+_BARE_RULE = _Element("div", {"data-type": "horizontalRule"})
 
 
 def _same_description(old_html, new_html) -> bool:
     try:
+        # Checked on the raw text, so a huge description costs nothing.
+        if max(len(old_html or ""), len(new_html or "")) > MAX_DESCRIPTION_LENGTH:
+            return False
         old_root, new_root = parse_description(old_html), parse_description(new_html)
-        old_children, new_children = _significant(old_root), _significant(new_root)
+        work = _WorkBudget(MAX_WORK)
+        old_children, new_children = work.significant(old_root), work.significant(new_root)
         # An empty description (None, "" or only whitespace) never matches: the first content is a real edit.
         if not old_children or not new_children:
             return False
-        budget = _WorkBudget(MIN_WORK + WORK_PASSES * (_document_size(old_root) + _document_size(new_root)))
-        return _same_sequence(old_children, new_children, budget)
+        return _same_sequence(old_children, new_children, work)
     except Exception:  # UnsupportedHTML (including a cap reached), or a parser error: fail closed
         return False
 

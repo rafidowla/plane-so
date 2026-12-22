@@ -43,6 +43,14 @@ class TestCapturedEditorSaves:
 
         assert result is sample["editor_addition_only"]
 
+    def test_a_long_description_made_of_every_capture_is_still_recognised(self):
+        """Twenty copies of all the accepted captures, about half of the length limit."""
+        accepted = [sample for _, sample in sorted(CAPTURES.items()) if sample["editor_addition_only"]]
+        before = "".join(sanitised(sample["before"]) for sample in accepted) * 20
+        after = "".join(sanitised(sample["after"]) for sample in accepted) * 20
+
+        assert is_migration(before, after) is True
+
 
 # (capture, text in the editor's save, what a hand-made request puts there instead). Each one hides a change a
 # reader can see inside an otherwise exact editor save, so it must be treated as a real edit.

@@ -4,12 +4,15 @@
 
 """PSR-143: the migration check accepts only what the editor adds on first open, and fails closed."""
 
+import signal
 import time
 import uuid
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
 
+from plane.utils import description_migration
 from plane.utils.description_migration import is_description_migration_save
 
 
@@ -300,3 +303,170 @@ class TestAddedBlockIdsHaveTheEditorsShape:
         old = '<p data-id="legacy">x</p><p>y</p>'
         new = '<p data-id="legacy">x</p><p data-id="%s">y</p>' % uuid.uuid4()
         assert is_migration(old, new) is True
+
+
+class _TooSlow(BaseException):
+    """Not an ``Exception``: the check turns every ``Exception`` into "not a migration save"."""
+
+
+@contextmanager
+def _killed_after(seconds):
+    def kill(signum, frame):
+        raise _TooSlow(f"still running after {seconds} s")
+
+    previous = signal.signal(signal.SIGALRM, kill)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+@pytest.fixture
+def budgets(monkeypatch):
+    """The work budgets the check creates, to read what a comparison cost."""
+    made = []
+
+    class Recorded(description_migration._WorkBudget):
+        def __init__(self, limit):
+            super().__init__(limit)
+            self.limit = limit
+            made.append(self)
+
+    monkeypatch.setattr(description_migration, "_WorkBudget", Recorded)
+    return made
+
+
+def _used(budgets):
+    assert len(budgets) == 1
+    return budgets[0].limit - budgets[0].left
+
+
+# Text that only makes the document bigger (the budget used to grow with it).
+_PAD = "<p>%s</p>" % ("a" * 100_000)
+_TABLE = "<table><tbody><tr><td>%s</td></tr></tbody></table>"
+_CALLOUT = '<div data-block-type="callout-component">%s</div>'
+_TASK_LIST = '<ul data-type="taskList"><li data-type="taskItem">%s</li></ul>'
+_CHECKBOX = '<label><input type="checkbox"><span></span></label>'
+_BREAKS = "<p>%s</p>" % ("<br>" * 20_000)
+
+# Each is (stored, sent): a small stored leaf against a long sent one under many wrappers.
+_COSTLY_LEAVES = {
+    "task-item": (_TASK_LIST % "x", _TASK_LIST % (_CHECKBOX + "<div>%s</div>" % _BREAKS)),
+    "wrapped-cell": (_TABLE % "x", _TABLE % _BREAKS),
+    "callout": (_CALLOUT % "x", _CALLOUT % _BREAKS),
+    "code-block": ("<pre><code>%s</code></pre>" % ("a\n" * 40_000), "<pre><code>b</code></pre>"),
+    "newline-run": ("<div><p>%s</p></div>" % ("a\n" * 15_000), "<div><p>%sb</p></div>" % ("a<br>" * 14_999)),
+}
+_WRAPPERS = {
+    "tables": ([_TABLE], 20),
+    "mixed": (
+        [_TABLE, _CALLOUT, _TABLE, "<blockquote>%s</blockquote>", _TABLE, "<ul><li>%s</li></ul>", _TABLE, _TABLE],
+        24,
+    ),
+}
+
+
+def _wrapped(wrappers, depth, leaf):
+    for level in reversed(range(depth)):
+        leaf = wrappers[level % len(wrappers)] % leaf
+    return _PAD + leaf
+
+
+@pytest.mark.unit
+class TestNothingIsReadForFreeOrTwice:
+    """What the comparison costs is bounded whatever the markup is, not only for the shapes above."""
+
+    @pytest.mark.parametrize("leaf", _COSTLY_LEAVES)
+    @pytest.mark.parametrize("wrapper", _WRAPPERS)
+    def test_long_leaf_under_many_wrappers(self, wrapper, leaf, budgets):
+        stored, sent = _COSTLY_LEAVES[leaf]
+        wrappers, depth = _WRAPPERS[wrapper]
+        with _killed_after(10):
+            assert is_migration(_wrapped(wrappers, depth, stored), _wrapped(wrappers, depth, sent)) is False
+        assert _used(budgets) < 300_000
+
+    def test_the_budget_does_not_grow_with_the_document(self, budgets):
+        rows = "<table><tbody>" + "<tr></tr>" * 20_000 + "<tr><td>%s</td></tr></tbody></table>"
+        with _killed_after(10):
+            assert is_migration(_wrapped([_TABLE], 20, rows % "x"), _wrapped([_TABLE], 20, rows % "y")) is False
+        assert _used(budgets) < 420_000
+
+    # html.parser takes time that grows with the square of the length on each of these.
+    @pytest.mark.parametrize("unit", ["<1", "< ", "</ ", "<a ", "<a='", "</a "])
+    def test_broken_markup_is_refused_before_the_parser(self, unit, budgets):
+        with _killed_after(5):
+            assert is_migration(unit * (480_000 // len(unit)), "<p>x</p>") is False
+        assert budgets == []
+
+    def test_a_description_over_the_length_limit_is_not_read(self, monkeypatch):
+        def parse(html):
+            raise AssertionError("parsed")
+
+        monkeypatch.setattr(description_migration, "parse_description", parse)
+        long = "<p>%s</p>" % ("a" * description_migration.MAX_DESCRIPTION_LENGTH)
+        assert description_migration._same_description(long, "<p>x</p>") is False
+        assert description_migration._same_description("<p>x</p>", long) is False
+
+    def test_too_many_elements_take_the_normal_path(self, budgets):
+        html = "<p>" + "<br>" * description_migration.MAX_NODES + "</p>"
+        assert is_migration(html, html) is False
+        assert budgets == []
+
+    @pytest.mark.parametrize(
+        "old",
+        [
+            "<p  style='color:red' >a</p >",
+            "<p\nstyle = color:red>a</p>",
+            '<p style="color:red" title="1 < 2 > 0">a</p>',
+        ],
+        ids=["single-quoted", "unquoted", "angle-brackets-in-a-value"],
+    )
+    def test_complete_tags_of_any_quoting_are_still_read(self, old):
+        assert is_migration(old, old.replace("<p", '<p data-id="%s"' % uuid.uuid4(), 1)) is True
+
+    def test_pretty_printed_deep_list_first_open_is_recognised(self):
+        old = "<ul>\n  <li>" * 40 + "deep" + "</li>\n</ul>" * 40
+        new = "".join('<ul data-id="%s"><li data-id="%s">' % (uuid.uuid4(), uuid.uuid4()) for _ in range(40))
+        new += '<p data-id="%s">deep</p>' % uuid.uuid4() + "</li></ul>" * 40
+        assert is_migration(old, new) is True
+
+    def test_a_pair_already_compared_keeps_its_answer_and_is_not_compared_again(self):
+        stored = description_migration.parse_description(_TASK_LIST % "x").children[0]
+        same = description_migration.parse_description(_TASK_LIST % (_CHECKBOX + "<div><p>x</p></div>")).children[0]
+        other = description_migration.parse_description(_TASK_LIST % (_CHECKBOX + "<div><p>y</p></div>")).children[0]
+        work = description_migration._WorkBudget(description_migration.MAX_WORK)
+        for sent, answer in ((same, True), (other, False)):
+            assert description_migration._same_node(stored, sent, work) is answer
+            left = work.left
+            # Reached again as a member of a sequence: the two one-item lists are all that is paid for.
+            assert description_migration._same_sequence([stored], [sent], work) is answer
+            assert left - work.left <= 4
+
+    @pytest.mark.parametrize(
+        "leaf, sent, answer",
+        [
+            ("<ul><li>a\nb</li></ul>", "<ul><li><p>a<br>b</p></li></ul>", True),
+            ("<ul><li>a\nb</li></ul>", "<ul><li><p>a<br>c</p></li></ul>", False),
+            (_TABLE % "x", _TABLE % "<p>x</p>", True),
+            (_TABLE % "x", _TABLE % "<p>y</p>", False),
+            (_TASK_LIST % "x", _TASK_LIST % (_CHECKBOX + "<div><p>x</p></div>"), True),
+        ],
+    )
+    def test_remembering_pairs_does_not_change_the_answer(self, leaf, sent, answer, monkeypatch):
+        class Forgetful(dict):
+            def __setitem__(self, key, value):
+                pass
+
+        class ForgetfulBudget(description_migration._WorkBudget):
+            def __init__(self, limit):
+                super().__init__(10**8)
+                self.verdicts = Forgetful()
+
+        old, new = leaf, sent
+        for _ in range(5):
+            old, new = _TABLE % old, _TABLE % new
+        assert is_migration(old, new) is answer
+        monkeypatch.setattr(description_migration, "_WorkBudget", ForgetfulBudget)
+        assert is_migration(old, new) is answer
