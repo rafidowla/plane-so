@@ -2,14 +2,28 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # See the LICENSE file for details.
 
+# Python imports
+from datetime import timedelta
+
+# Django imports
+from django.db import transaction
+from django.utils import timezone
+
 # Third Party imports
 from rest_framework import status
 from rest_framework.response import Response
 
 from plane.app.permissions import allow_permission, ROLE
 from plane.app.serializers import ExporterHistorySerializer
-from plane.bgtasks.export_task import issue_export_task
-from plane.db.models import ExporterHistory, Project, Workspace
+from plane.bgtasks.export_task import issue_export_task, view_export_task
+from plane.db.models import ExporterHistory, Project, User, Workspace
+from plane.utils.issue_view_export import (
+    ExportRefused,
+    check_export_access,
+    check_row_cap,
+    export_queryset,
+    parse_export_request,
+)
 from plane.utils.order_queryset import EXPORTER_HISTORY_ORDER_BY_ALLOWLIST, sanitize_order_by
 
 # Module imports
@@ -86,3 +100,57 @@ class ExportIssuesEndpoint(BaseAPIView):
                 {"error": "per_page and cursor are required"},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+
+# FORK: PSR-117 -- an export that never finished stops blocking new ones after this long
+EXPORT_STUCK_AFTER = timedelta(minutes=30)
+
+
+class ViewExportEndpoint(BaseAPIView):
+    """FORK: PSR-117 -- export one work item list (project, cycle, module or saved view) as shown on screen.
+
+    The file appears in the person's own Exports list (``ExportIssuesEndpoint.get``).
+    """
+
+    @allow_permission(allowed_roles=[ROLE.ADMIN, ROLE.MEMBER, ROLE.GUEST])
+    def post(self, request, slug, project_id):
+        try:
+            spec = parse_export_request(request.data)
+            check_export_access(request.user, slug, project_id, spec["source"], spec["source_id"])
+            check_row_cap(export_queryset(request.user, slug, project_id, spec))
+        except ExportRefused as e:
+            return Response({"error": e.message}, status=e.status_code)
+
+        workspace = Workspace.objects.get(slug=slug)
+        with transaction.atomic():
+            # Lock the person's row so two requests at the same moment cannot both start.
+            User.objects.select_for_update().get(pk=request.user.pk)
+            if ExporterHistory.objects.filter(
+                initiated_by=request.user,
+                type="issue_exports",
+                status__in=["queued", "processing"],
+                created_at__gte=timezone.now() - EXPORT_STUCK_AFTER,
+            ).exists():
+                return Response(
+                    {"error": "You already have an export running. Wait for it to finish, then try again."},
+                    status=status.HTTP_409_CONFLICT,
+                )
+            exporter = ExporterHistory.objects.create(
+                workspace=workspace,
+                project=[str(project_id)],
+                initiated_by=request.user,
+                provider=spec["provider"],
+                type="issue_exports",
+                filters={key: spec[key] for key in ("source", "source_id", "columns", "order_by", "sub_issue")},
+                rich_filters=spec["filters"],
+            )
+
+        try:
+            view_export_task.delay(str(exporter.id))
+        except Exception:
+            # Without this the request stays "queued" and blocks the next one.
+            exporter.status = "failed"
+            exporter.save(update_fields=["status"])
+            raise
+
+        return Response({"id": str(exporter.id), "status": exporter.status}, status=status.HTTP_201_CREATED)

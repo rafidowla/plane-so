@@ -22,6 +22,14 @@ from django.db.models import Prefetch, Q
 from plane.app.permissions import ROLE, visible_relation_prefetches
 from plane.db.models import ExporterHistory, Issue, IssueComment, IssueSubscriber
 from plane.utils.exception_logger import log_exception
+from plane.utils.issue_view_export import (
+    ExportRefused,
+    build_export_table,
+    check_export_access,
+    check_row_cap,
+    export_queryset,
+    render_export_file,
+)
 from plane.utils.porters.exporter import DataExporter
 from plane.utils.porters.serializers.issue import IssueExportSerializer
 
@@ -223,3 +231,45 @@ def issue_export_task(
         exporter_instance.save(update_fields=["status", "reason"])
         log_exception(e)
         return
+
+
+def _fail_export(exporter, reason) -> None:
+    exporter.status = "failed"
+    exporter.reason = reason
+    exporter.save(update_fields=["status", "reason"])
+
+
+@shared_task
+def view_export_task(exporter_id: str):
+    """FORK: PSR-117 -- build the file for one "export what is on screen" request.
+
+    Takes only the id of the stored request. Access, rows and the row cap are checked again here, for the
+    person who asked, because things may have changed since the request.
+    """
+    exporter = (
+        ExporterHistory.objects.filter(pk=exporter_id, type="issue_exports", status="queued")
+        .select_related("workspace", "initiated_by")
+        .first()
+    )
+    if exporter is None:
+        return
+
+    exporter.status = "processing"
+    exporter.save(update_fields=["status"])
+    try:
+        spec = {**exporter.filters, "filters": exporter.rich_filters, "provider": exporter.provider}
+        user, slug, project_id = exporter.initiated_by, exporter.workspace.slug, exporter.project[0]
+
+        project = check_export_access(user, slug, project_id, spec["source"], spec["source_id"])
+        queryset = export_queryset(user, slug, project_id, spec)
+        check_row_cap(queryset)
+        headers, rows = build_export_table(user, project, queryset, spec)
+        content = render_export_file(headers, rows, spec["provider"])
+
+        zip_buffer = create_zip_file([(f"{project.identifier}-work-items.{spec['provider']}", content)])
+        upload_to_s3(zip_buffer, exporter.workspace_id, exporter.token, slug)
+    except ExportRefused as e:
+        _fail_export(exporter, e.message)
+    except Exception as e:
+        _fail_export(exporter, str(e))
+        log_exception(e)
