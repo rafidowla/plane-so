@@ -12,6 +12,8 @@ the same access check, the same rows and the same row cap.
 import csv
 import io
 import json
+import math
+import unicodedata
 import uuid
 import zoneinfo
 from collections import defaultdict
@@ -24,6 +26,7 @@ from django.db.models import Count, Q
 # Third party imports
 from openpyxl import Workbook
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+from rest_framework.exceptions import ValidationError as DRFValidationError
 
 # Module imports
 from plane.app.permissions import ROLE
@@ -49,6 +52,14 @@ from plane.utils.guest_work_item import guest_rows_q, guest_visible_issues_q, is
 EXPORT_ROW_CAP = 10_000
 EXPORT_SOURCES = ("project", "cycle", "module", "view")
 EXPORT_PROVIDERS = ("csv", "xlsx")
+
+# How much one export request may ask for. The filters are what the web sends: one key per condition, with the
+# picked people, labels or states as one list, so the size cap also caps the values in a list.
+MAX_FILTER_BYTES = 16 * 1024
+MAX_FILTER_CONDITIONS = 100
+MAX_ORDER_BY_LENGTH = 100
+FILTERS_NOT_VALID = "These filters are not valid."
+FILTERS_TOO_LARGE = "These filters are too large. Choose fewer filters and try again."
 
 # Screen column (the web's display property key) -> header in the file. Allowlist: nothing else can be asked for.
 EXPORT_COLUMNS = {
@@ -91,6 +102,51 @@ class _FilterContext:
     filterset_class = IssueFilterSet
 
 
+def _walk_filters(filters) -> None:
+    """Refuse too many conditions, and text the database cannot store. Uses a stack, never recursion."""
+    conditions, stack = 0, [filters]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            conditions += len(node)
+            if conditions > MAX_FILTER_CONDITIONS:
+                raise ExportRefused(FILTERS_TOO_LARGE)
+            stack.extend(node.keys())
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+        elif isinstance(node, str) and "\x00" in node:
+            raise ExportRefused(FILTERS_NOT_VALID)
+
+
+def _read_filters(raw) -> dict:
+    """The filters as a dictionary, refused if they are broken or would ask for too much work."""
+    try:
+        # Checked before parsing, so an oversized text is never read.
+        if isinstance(raw, str):
+            if len(raw.encode("utf-8", "surrogatepass")) > MAX_FILTER_BYTES:
+                raise ExportRefused(FILTERS_TOO_LARGE)
+            raw = json.loads(raw)
+        if not isinstance(raw, dict):
+            raise ExportRefused(FILTERS_NOT_VALID)
+        _walk_filters(raw)
+        # Encoding also refuses a lone surrogate, NaN and Infinity, none of which can be stored.
+        stored = json.dumps(raw, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (ValueError, RecursionError):
+        raise ExportRefused(FILTERS_NOT_VALID)
+    if len(stored) > MAX_FILTER_BYTES:
+        raise ExportRefused(FILTERS_TOO_LARGE)
+    return raw
+
+
+def _read_order_by(raw) -> str:
+    """A sort key the web knows. Any other short, printable one means newest first, as on the list."""
+    order_by = raw or "-created_at"
+    if not isinstance(order_by, str) or len(order_by) > MAX_ORDER_BY_LENGTH or not order_by.isprintable():
+        raise ExportRefused("The export request is not valid.")
+    return order_by if order_by.removeprefix("-") in (*_SORT_KEYS, "priority") else "-created_at"
+
+
 def parse_export_request(data) -> dict:
     """Validate the request body and return the plain, storable description of the export."""
     if not isinstance(data, Mapping):
@@ -115,18 +171,8 @@ def parse_export_request(data) -> dict:
     if not isinstance(columns, list) or not all(isinstance(c, str) and c in EXPORT_COLUMNS for c in columns):
         raise ExportRefused("One of the columns cannot be exported.")
 
-    filters = data.get("filters") or {}
-    if isinstance(filters, str):
-        try:
-            filters = json.loads(filters)
-        except json.JSONDecodeError:
-            raise ExportRefused("These filters are not valid.")
-    if not isinstance(filters, dict):
-        raise ExportRefused("These filters are not valid.")
-
-    order_by = data.get("order_by") or "-created_at"
-    if not isinstance(order_by, str):
-        raise ExportRefused("The export request is not valid.")
+    filters = _read_filters(data.get("filters") or {})
+    order_by = _read_order_by(data.get("order_by"))
 
     sub_issue = data.get("sub_issue", True)
     if not isinstance(sub_issue, bool):
@@ -147,14 +193,22 @@ def check_export_access(user, slug, project_id, source, source_id) -> Project:
     """Refuse unless ``user`` may export this list now. Returns the project."""
     denied = ExportRefused("You do not have permission to export these work items.", 403)
     # Workspace guests cannot export; neither can anyone who is not a member of the project.
-    if not user.is_active or not (
-        WorkspaceMember.objects.filter(
-            workspace__slug=slug, member=user, is_active=True, role__in=[ROLE.ADMIN.value, ROLE.MEMBER.value]
-        ).exists()
-        and ProjectMember.objects.filter(
-            workspace__slug=slug, project_id=project_id, member=user, is_active=True
-        ).exists()
-    ):
+    workspace_role = (
+        WorkspaceMember.objects.filter(workspace__slug=slug, member=user, is_active=True)
+        .values_list("role", flat=True)
+        .first()
+    )
+    project_role = (
+        ProjectMember.objects.filter(workspace__slug=slug, project_id=project_id, member=user, is_active=True)
+        .values_list("role", flat=True)
+        .first()
+    )
+    full_roles = (ROLE.ADMIN.value, ROLE.MEMBER.value)
+    if not user.is_active or workspace_role not in full_roles or project_role is None:
+        raise denied
+    # The cycle and module screens refuse project guests. A workspace admin in the project passes, as in
+    # ``allow_permission``.
+    if source in ("cycle", "module") and project_role not in full_roles and workspace_role != ROLE.ADMIN.value:
         raise denied
 
     project = Project.objects.filter(pk=project_id, workspace__slug=slug, archived_at__isnull=True).first()
@@ -193,8 +247,8 @@ def export_queryset(user, slug, project_id, spec):
         if not spec["sub_issue"]:
             queryset = queryset.filter(parent__isnull=True)
         return queryset.filter(guest_rows_q(user, project_id)).distinct()
-    except (DjangoValidationError, ValueError, TypeError):
-        raise ExportRefused("These filters are not valid.")
+    except (DjangoValidationError, DRFValidationError, ValueError, TypeError):
+        raise ExportRefused(FILTERS_NOT_VALID)
 
 
 def check_row_cap(queryset) -> None:
@@ -353,6 +407,33 @@ def _date(value) -> str:
     return value.strftime("%b %d, %Y") if value else ""
 
 
+def user_zone(user) -> zoneinfo.ZoneInfo:
+    """The person's time zone, or UTC if the stored one is not known."""
+    try:
+        return zoneinfo.ZoneInfo(user.user_timezone)
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+        return zoneinfo.ZoneInfo("UTC")
+
+
+def export_file_name(identifier, provider) -> str:
+    """The name of the file inside the zip. A project identifier may hold "/" or a line break."""
+    # "M" keeps the vowel signs of scripts such as Bengali with their letters.
+    safe = "".join(
+        c for c in identifier if c in "_-" or unicodedata.category(c)[0] in "LM" or unicodedata.category(c) == "Nd"
+    )
+    return f"{safe}-work-items.{provider}" if safe else f"work-items.{provider}"
+
+
+def _hours_and_minutes(value) -> str:
+    """A time estimate as the screen writes it (``convertMinutesToHoursMinutesString``)."""
+    try:
+        total = float(value)
+        hours, minutes = int(total // 60), int(math.fmod(total, 60) // 1)
+    except (TypeError, ValueError, OverflowError):
+        return ""
+    return " ".join(part for part in (hours and f"{hours}h", minutes and f"{minutes}m") if part)
+
+
 def build_export_table(user, project, queryset, spec):
     """Return ``(headers, rows)`` for the file, in the screen's column and row order."""
     columns = [column for column in spec["columns"] if column != "key"]
@@ -363,13 +444,12 @@ def build_export_table(user, project, queryset, spec):
         current = project.estimate_id is not None and record["estimate_point__estimate_id"] == project.estimate_id
         record["estimate_value"] = record["estimate_point__value"] if current else None
         key = record["estimate_point__key"]
-        record["estimate_key"] = str(key) if current and key is not None else None
+        # A point of an earlier estimate is not "empty" on screen: it sorts as blank text.
+        record["estimate_key"] = str(key) if current and key is not None else ""
     sort_like_screen(records, spec["order_by"])
 
-    try:
-        timezone = zoneinfo.ZoneInfo(user.user_timezone)
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
-        timezone = zoneinfo.ZoneInfo("UTC")
+    timezone = user_zone(user)
+    time_estimate = "estimate" in spec["columns"] and project.estimate_id and project.estimate.type == "time"
 
     cells = {
         "state": lambda r: r["state__name"] or "",
@@ -380,7 +460,9 @@ def build_export_table(user, project, queryset, spec):
         "cycle": lambda r: r["cycle"] or "",
         "start_date": lambda r: _date(r["start_date"]),
         "due_date": lambda r: _date(r["target_date"]),
-        "estimate": lambda r: r["estimate_value"] or "",
+        "estimate": lambda r: (
+            _hours_and_minutes(r["estimate_value"]) if time_estimate else r["estimate_value"] or ""
+        ),
         "created_on": lambda r: _date(r["created_at"].astimezone(timezone)),
         "updated_on": lambda r: _date(r["updated_at"].astimezone(timezone)),
         "link": lambda r: r["link_count"] or 0,

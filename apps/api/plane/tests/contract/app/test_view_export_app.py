@@ -11,12 +11,17 @@ so the tests open the very zip a person would download.
 import csv
 import io
 import json
+import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone as dt_timezone
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
+from django.db import connection, transaction
 from django.utils import timezone
 from openpyxl import load_workbook
 from rest_framework import status
@@ -32,6 +37,7 @@ from plane.db.models import (
     FileAsset,
     Issue,
     IssueAssignee,
+    IssueDescriptionVersion,
     IssueLabel,
     IssueLink,
     IssueView,
@@ -710,3 +716,407 @@ class TestFormulasAndEmptyFiles:
     def test_file_name(self, project, issues, member, uploads, provider):
         export(member, project, uploads, provider=provider)
         assert open_zip(uploads[-1])[0] == f"EXP-work-items.{provider}"
+
+
+def queue_export(user, project, **overrides):
+    """Send the request and leave the job unrun; returns the export's id."""
+    with patch("plane.app.views.exporter.base.view_export_task.delay"):
+        response = post_export(user, project, **overrides)
+    assert response.status_code == status.HTTP_201_CREATED, response.data
+    return response.data["id"]
+
+
+def run_job(export_id):
+    """Run the job as a worker does: no request, so nothing has activated the person's time zone."""
+    timezone.deactivate()
+    view_export_task(export_id)
+    return ExporterHistory.objects.get(pk=export_id)
+
+
+class TestPersonsDays:
+    """A date filter means the person's own days, as on the list."""
+
+    @pytest.mark.parametrize(
+        "filters", [{"created_at__exact": "2026-03-02"}, {"updated_at__range": "2026-03-02,2026-03-02"}]
+    )
+    def test_day_filter_uses_the_persons_time_zone(self, project, member, uploads, filters):
+        User.objects.filter(pk=member.pk).update(user_timezone="Pacific/Auckland")
+        member.refresh_from_db()
+        make_issue(project, "Early", member, minutes=1)  # 1 Mar 12:01 UTC is 2 Mar in Auckland
+        make_issue(project, "Late", member, minutes=24 * 60)  # 2 Mar 12:00 UTC is 3 Mar in Auckland
+        export_id = queue_export(member, project, filters=filters)
+
+        assert run_job(export_id).status == "completed"
+        header, *rows = read_table(uploads[-1])
+        assert names(header, rows) == ["Early"] == list_names(member, project, filters=json.dumps(filters))
+        timezone.deactivate()
+
+    def test_an_unknown_stored_time_zone_falls_back_to_utc(self, project, issues, member, uploads):
+        export_id = queue_export(member, project, columns=["created_on"])
+        User.objects.filter(pk=member.pk).update(user_timezone="Not/AZone")
+
+        assert run_job(export_id).status == "completed"
+        assert len(read_table(uploads[-1])) == 4
+
+
+TOO_LARGE = "These filters are too large. Choose fewer filters and try again."
+
+
+class TestTooMuchWork:
+    @pytest.mark.parametrize(
+        "filters",
+        [
+            {"and": [{"priority__in": "low"}] * 100},  # 101 conditions
+            {"assignee_id__in": [str(uuid4()) for _ in range(500)]},  # about 20 KB
+            '{"priority__in": "low"' + " " * 20_000 + "}",
+            {"name__in": "\u00e9" * 9_000},  # 18,000 bytes in 9,000 characters
+        ],
+        ids=["conditions", "bytes", "padded-text", "multi-byte"],
+    )
+    def test_very_wide_filters_are_refused(self, project, issues, member, queued, filters):
+        response = post_export(member, project, filters=filters)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.data["error"] == TOO_LARGE
+        assert not ExporterHistory.objects.exists()
+        queued.assert_not_called()
+
+    def test_filters_just_under_the_caps_work(self, project, issues, member, states, uploads):
+        conditions = {"and": [{"priority__in": "urgent,medium,low"}] * 99}
+        header, rows = export(member, project, uploads, filters=conditions)
+        assert names(header, rows) == ["Charlie", "Bravo", "Alpha"]
+
+        # A long pick of people, labels and states, sent as the web sends it: one string of ids.
+        def ids(*real):
+            return ",".join([str(value) for value in real] + [str(uuid4()) for _ in range(130)])
+
+        picked = json.dumps(
+            {
+                "and": [
+                    {"state_id__in": ids(states["Doing"].id)},
+                    {"created_by_id__in": ids(member.id)},
+                    {"priority__in": "urgent"},
+                ]
+            }
+        )
+        assert 9_000 < len(picked) <= 16 * 1024
+        header, rows = export(member, project, uploads, filters=picked)
+        assert names(header, rows) == ["Bravo"]
+
+    def test_a_running_export_is_refused_before_the_list_is_counted(self, project, issues, member, queued):
+        assert post_export(member, project).status_code == status.HTTP_201_CREATED
+        with patch("plane.app.views.exporter.base.check_row_cap") as count:
+            assert post_export(member, project).status_code == status.HTTP_409_CONFLICT
+        count.assert_not_called()
+
+    def test_a_job_that_runs_too_long_is_marked_failed(self, project, issues, member, uploads):
+        assert (view_export_task.soft_time_limit, view_export_task.time_limit) == (300, 360)
+        export_id = queue_export(member, project)
+        with patch("plane.bgtasks.export_task.build_export_table", side_effect=SoftTimeLimitExceeded()):
+            exporter = run_job(export_id)
+
+        assert exporter.status == "failed"
+        assert exporter.reason == "This export took too long. Add a filter and try again."
+        assert uploads == []
+
+    def test_one_person_cannot_ask_over_and_over(self, project, issues, member, create_user, queued):
+        codes = []
+        for _ in range(11):
+            response = post_export(member, project)
+            codes.append(response.status_code)
+            ExporterHistory.objects.update(status="completed")
+        assert codes == [201] * 10 + [429]
+        assert response.data["error"] == "Too many exports. Wait a minute, then try again."
+        # Someone else is not held back, and the list itself is not limited.
+        assert post_export(create_user, project).status_code == status.HTTP_201_CREATED
+        assert list_names(member, project)
+
+
+@pytest.mark.django_db(transaction=True)
+class TestExportsAtTheSameMoment:
+    def _run_parallel(self, calls):
+        def run(call):
+            try:
+                return call()
+            finally:
+                connection.close()
+
+        with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+            return [future.result() for future in [pool.submit(run, call) for call in calls]]
+
+    def test_two_requests_at_once_start_one_export(self, project, issues, member, queued):
+        both_counting = threading.Barrier(2, timeout=10)
+
+        def count_together(queryset):
+            both_counting.wait()
+
+        with patch("plane.app.views.exporter.base.check_row_cap", count_together):
+            responses = self._run_parallel([lambda: post_export(member, project)] * 2)
+
+        assert sorted(response.status_code for response in responses) == [201, 409]
+        assert ExporterHistory.objects.count() == 1
+
+    def test_the_lock_does_not_block_rows_that_point_at_the_person(self, project, issues, member, queued):
+        """A background job saving a row for the same person must commit while the request holds its lock."""
+        issue = issues["alpha"]
+        locked, saved = threading.Event(), threading.Event()
+        create = ExporterHistory.objects.create
+
+        def create_after_the_save(**fields):
+            locked.set()
+            saved.wait(timeout=5)  # times out only if the save is blocked by the lock
+            return create(**fields)
+
+        def request():
+            with patch.object(ExporterHistory.objects, "create", create_after_the_save):
+                return post_export(member, project).status_code
+
+        def background_save():
+            assert locked.wait(timeout=10)
+            with transaction.atomic():
+                IssueDescriptionVersion.objects.create(
+                    workspace_id=issue.workspace_id,
+                    project_id=issue.project_id,
+                    issue_id=issue.id,
+                    owned_by_id=member.id,
+                )
+            request_still_open = not ExporterHistory.objects.exists()
+            saved.set()
+            return request_still_open
+
+        code, committed_during_request = self._run_parallel([request, background_save])
+        assert code == status.HTTP_201_CREATED
+        assert committed_during_request
+
+
+SORT_CASES = json.loads((Path(__file__).parents[2] / "view_export_sort_cases.json").read_text())
+
+SCREEN_URLS = {
+    "project": "/api/workspaces/{slug}/projects/{project_id}/issues/",
+    "view": "/api/workspaces/{slug}/projects/{project_id}/issues/",
+    "cycle": "/api/workspaces/{slug}/projects/{project_id}/cycles/{source_id}/cycle-issues/",
+    "module": "/api/workspaces/{slug}/projects/{project_id}/modules/{source_id}/issues/",
+}
+
+
+def make_source(project, source, owner):
+    """The id of a cycle, module or view of the project; ``None`` for the project page."""
+    if source == "cycle":
+        return Cycle.objects.create(name="Sprint 1", project=project, owned_by=owner).id
+    if source == "module":
+        return Module.objects.create(name="Billing", project=project).id
+    if source == "view":
+        return IssueView.objects.create(
+            name="Mine", project=project, workspace=project.workspace, owned_by=owner, access=1
+        ).id
+    return None
+
+
+class TestWhoMayExportEachList:
+    @pytest.mark.parametrize("source", ["project", "cycle", "module", "view"])
+    @pytest.mark.parametrize(
+        ("workspace_role", "project_role"), [(20, 20), (15, 20), (15, 15), (15, 5), (20, 5), (5, 5)]
+    )
+    def test_never_more_than_the_screen_list_allows(
+        self, project, issues, queued, source, workspace_role, project_role
+    ):
+        user = make_user("Ray", project.workspace, workspace_role, project, project_role)
+        source_id = make_source(project, source, user)
+        screen = client_for(user).get(
+            SCREEN_URLS[source].format(slug=project.workspace.slug, project_id=project.id, source_id=source_id)
+        )
+        response = post_export(user, project, source=source, source_id=str(source_id) if source_id else None)
+
+        # A workspace guest never exports, whatever the list shows.
+        allowed = workspace_role != 5 and screen.status_code == status.HTTP_200_OK
+        assert response.status_code == (status.HTTP_201_CREATED if allowed else status.HTTP_403_FORBIDDEN)
+        if source in ("cycle", "module"):
+            assert allowed == ((workspace_role, project_role) not in [(15, 5), (5, 5)])
+
+    @pytest.mark.parametrize("source", ["cycle", "module"])
+    def test_made_a_project_guest_before_the_job_runs(self, project, issues, member, uploads, source):
+        source_id = str(make_source(project, source, member))
+        export_id = queue_export(member, project, source=source, source_id=source_id)
+        ProjectMember.objects.filter(project=project, member=member).update(role=5)
+
+        exporter = run_job(export_id)
+        assert exporter.status == "failed"
+        assert "permission" in exporter.reason
+        assert uploads == []
+
+
+class TestBadInput:
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"filters": '{"a":' * 100_000},
+            {"filters": '{"a":' * 3_000},  # under the size cap, too deep to parse
+            {"filters": '{"and": ' + "[" * 7_000 + "]" * 7_000 + "}"},
+            {"filters": {"priority__in": "\x00"}},
+            {"filters": '{"priority__in": "\\u0000"}'},
+            {"filters": {"a\x00": "b"}},
+            {"filters": '{"priority__in": "\\ud800"}'},
+            {"filters": '{"priority__in": NaN}'},
+            {"order_by": "name\x00"},
+            {"order_by": "x" * 2_000_000},
+            {"order_by": ["priority"]},
+        ],
+        ids=[
+            "deep-long",
+            "deep-short",
+            "deep-list",
+            "nul-value",
+            "nul-escaped",
+            "nul-key",
+            "surrogate",
+            "nan",
+            "order-nul",
+            "order-huge",
+            "order-list",
+        ],
+    )
+    def test_is_refused_not_an_error(self, project, issues, member, queued, body):
+        response = post_export(member, project, **body)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.status_code
+        assert isinstance(response.data["error"], str)
+        assert not ExporterHistory.objects.exists()
+
+    def test_a_body_nested_too_deep_is_refused(self, project, issues, member, queued):
+        url = EXPORT_URL.format(slug=project.workspace.slug, project_id=project.id)
+        body = '{"filters": ' + "[" * 100_000 + "]" * 100_000 + "}"
+        response = client_for(member).post(url, body, content_type="application/json")
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+    @pytest.mark.parametrize("order_by", ["name", "-name", "--priority", "owned_by__password"])
+    def test_an_unknown_order_means_newest_first_and_is_not_stored(self, project, issues, member, uploads, order_by):
+        header, rows = export(member, project, uploads, order_by=order_by)
+        assert names(header, rows) == ["Charlie", "Bravo", "Alpha"]
+        assert ExporterHistory.objects.get().filters["order_by"] == "-created_at"
+
+    @pytest.mark.parametrize(
+        "filters",
+        [{"not_a_field": "x"}, {"and": []}, {"priority__in": {"a": 1}}, {"state_id__in": "nope"}],
+    )
+    def test_filters_the_list_refuses_come_with_a_plain_message(self, project, issues, member, queued, filters):
+        response = post_export(member, project, filters=filters)
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.data == {"error": "These filters are not valid."}
+
+
+class TestFileNameInTheZip:
+    @pytest.mark.parametrize(
+        ("identifier", "expected"),
+        [
+            ("A/B\n..C", "ABC"),
+            ("../..", ""),
+            ("//", ""),
+            ("X_1-Y", "X_1-Y"),
+            ("\u09ac\u09be\u0982\u09b2\u09be", "\u09ac\u09be\u0982\u09b2\u09be"),
+        ],
+    )
+    def test_holds_no_path_or_line_break(self, project, issues, member, uploads, identifier, expected):
+        Project.objects.filter(pk=project.pk).update(identifier=identifier)
+        export(member, project, uploads)
+        name, _ = open_zip(uploads[-1])
+        assert name == (f"{expected}-work-items.csv" if expected else "work-items.csv")
+
+
+def make_estimate(project, type, *values, current=True):
+    """An estimate with one point per value, keyed 1, 2, ... in the given order."""
+    estimate = Estimate.objects.create(
+        name=f"{type}-{uuid4().hex[:6]}", project=project, workspace=project.workspace, type=type
+    )
+    points = [
+        EstimatePoint.objects.create(
+            estimate=estimate, project=project, workspace=project.workspace, key=key, value=value
+        )
+        for key, value in enumerate(values, start=1)
+    ]
+    if current:
+        Project.objects.filter(pk=project.pk).update(estimate=estimate)
+    return points
+
+
+class TestEstimatesAsOnScreen:
+    @pytest.mark.parametrize(
+        ("value", "shown"), [("90", "1h 30m"), ("60", "1h"), ("45", "45m"), ("1500", "25h"), ("0", ""), ("x", "")]
+    )
+    def test_time_estimates_are_written_in_hours_and_minutes(self, project, member, uploads, value, shown):
+        (point,) = make_estimate(project, "time", value)
+        make_issue(project, "Timed", member, estimate_point=point)
+        header, rows = export(member, project, uploads, columns=["estimate"])
+        assert rows == [["Timed", shown]]
+
+    def test_other_estimates_keep_their_value(self, project, member, uploads):
+        (point,) = make_estimate(project, "points", "90")
+        make_issue(project, "Sized", member, estimate_point=point)
+        assert export(member, project, uploads, columns=["estimate"])[1] == [["Sized", "90"]]
+
+
+class TestSameOrderAsScreen:
+    """``view_export_sort_cases.json`` holds the order the web list shows after it re-sorts the rows."""
+
+    @pytest.fixture
+    def cases(self, project, states, member):
+        points = make_estimate(project, "points", *[str(key) for key in range(1, 11)])
+        (old_point,) = make_estimate(project, "points", "99", current=False)
+        workspace = project.workspace
+        common = {"project": project, "workspace": workspace}
+        labels, modules, cycles, people = {}, {}, {}, {}
+        for record in SORT_CASES["records"]:
+            estimate = record["estimate"]
+            issue = make_issue(
+                project,
+                record["name"],
+                member,
+                minutes=record["created_minute"],
+                state=states[record["state"]],
+                priority=record["priority"],
+                start_date=record["start_date"],
+                target_date=record["target_date"],
+                estimate_point=(old_point if estimate.get("old") else points[estimate["key"] - 1])
+                if estimate
+                else None,
+            )
+            Issue.all_objects.filter(pk=issue.pk).update(
+                sort_order=record["sort_order"],
+                updated_at=datetime(2026, 3, 1, 12, record["updated_minute"], tzinfo=dt_timezone.utc),
+            )
+            for name in record["labels"]:
+                if name not in labels:
+                    labels[name] = Label.objects.create(name=name, **common)
+                IssueLabel.objects.create(issue=issue, label=labels[name], **common)
+            for name in record["modules"]:
+                if name not in modules:
+                    modules[name] = Module.objects.create(name=name, project=project)
+                ModuleIssue.objects.create(issue=issue, module=modules[name], project=project)
+            if record["cycle"]:
+                name = record["cycle"]
+                if name not in cycles:
+                    cycles[name] = Cycle.objects.create(name=name, project=project, owned_by=member)
+                CycleIssue.objects.create(issue=issue, cycle=cycles[name], project=project)
+            for name in record["assignees"]:
+                if name not in people:
+                    people[name] = make_user(name, workspace, 15, project, 15)
+                IssueAssignee.objects.create(issue=issue, assignee=people[name], **common)
+            for _ in range(record["link_count"] or 0):
+                IssueLink.objects.create(issue=issue, url=f"https://example.test/{uuid4().hex}", **common)
+            for _ in range(record["attachment_count"] or 0):
+                FileAsset.objects.create(
+                    issue=issue,
+                    entity_type=FileAsset.EntityTypeContext.ISSUE_ATTACHMENT,
+                    is_uploaded=True,
+                    asset=f"{uuid4().hex}.txt",
+                    **common,
+                )
+            for index in range(record["sub_issues_count"] or 0):
+                make_issue(project, f"{record['name']} child {index}", member, parent=issue)
+
+    def test_every_sort(self, project, member, uploads, cases):
+        got = {}
+        with patch("plane.throttles.export.ViewExportThrottle.allow_request", return_value=True):
+            for order_by in SORT_CASES["expected"]:
+                header, rows = export(member, project, uploads, columns=["key"], order_by=order_by, sub_issue=False)
+                got[order_by] = names(header, rows)
+        assert got == SORT_CASES["expected"]

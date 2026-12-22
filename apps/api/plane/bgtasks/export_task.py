@@ -12,6 +12,7 @@ from uuid import UUID
 
 # Third party imports
 from celery import shared_task
+from celery.exceptions import SoftTimeLimitExceeded
 
 # Django imports
 from django.conf import settings
@@ -27,8 +28,10 @@ from plane.utils.issue_view_export import (
     build_export_table,
     check_export_access,
     check_row_cap,
+    export_file_name,
     export_queryset,
     render_export_file,
+    user_zone,
 )
 from plane.utils.porters.exporter import DataExporter
 from plane.utils.porters.serializers.issue import IssueExportSerializer
@@ -239,7 +242,8 @@ def _fail_export(exporter, reason) -> None:
     exporter.save(update_fields=["status", "reason"])
 
 
-@shared_task
+# FORK: PSR-117 -- one export may hold a worker for this long (seconds); the hard limit ends a stuck one
+@shared_task(soft_time_limit=300, time_limit=360)
 def view_export_task(exporter_id: str):
     """FORK: PSR-117 -- build the file for one "export what is on screen" request.
 
@@ -260,14 +264,20 @@ def view_export_task(exporter_id: str):
         spec = {**exporter.filters, "filters": exporter.rich_filters, "provider": exporter.provider}
         user, slug, project_id = exporter.initiated_by, exporter.workspace.slug, exporter.project[0]
 
-        project = check_export_access(user, slug, project_id, spec["source"], spec["source_id"])
-        queryset = export_queryset(user, slug, project_id, spec)
-        check_row_cap(queryset)
-        headers, rows = build_export_table(user, project, queryset, spec)
-        content = render_export_file(headers, rows, spec["provider"])
+        # A request activates the person's time zone (``TimezoneMixin``); a worker does not, and date filters
+        # mean the person's days. Querysets are lazy, so everything that reads rows stays inside.
+        with timezone.override(user_zone(user)):
+            project = check_export_access(user, slug, project_id, spec["source"], spec["source_id"])
+            queryset = export_queryset(user, slug, project_id, spec)
+            check_row_cap(queryset)
+            headers, rows = build_export_table(user, project, queryset, spec)
+            content = render_export_file(headers, rows, spec["provider"])
 
-        zip_buffer = create_zip_file([(f"{project.identifier}-work-items.{spec['provider']}", content)])
+        zip_buffer = create_zip_file([(export_file_name(project.identifier, spec["provider"]), content)])
         upload_to_s3(zip_buffer, exporter.workspace_id, exporter.token, slug)
+    except SoftTimeLimitExceeded as e:
+        _fail_export(exporter, "This export took too long. Add a filter and try again.")
+        log_exception(e)
     except ExportRefused as e:
         _fail_export(exporter, e.message)
     except Exception as e:

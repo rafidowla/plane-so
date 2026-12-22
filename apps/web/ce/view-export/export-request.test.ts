@@ -6,9 +6,10 @@
 
 // FORK: PSR-117
 import { describe, expect, it } from "vitest";
+import { EUserPermissions } from "@plane/constants";
 import { EIssueLayoutTypes } from "@plane/types";
 import type { IIssueDisplayProperties } from "@plane/types";
-import { buildExportRequest, canExportLayout, getExportColumns } from "./export-request";
+import { buildExportRequest, canExportLayout, getExportColumns, getExportProjectRoles } from "./export-request";
 
 const ALL_ON: IIssueDisplayProperties = {
   assignee: true,
@@ -141,5 +142,23 @@ describe("buildExportRequest", () => {
   it("reads the sub-work item setting when it arrives as text", () => {
     const request = buildExportRequest({ ...base, source: "project", appliedFilters: { sub_issue: "false" } });
     expect(request.sub_issue).toBe(false);
+  });
+});
+
+describe("getExportProjectRoles", () => {
+  it("does not offer a cycle or module export to a project guest", () => {
+    for (const source of ["cycle", "module"] as const) {
+      expect(getExportProjectRoles(source)).toEqual([EUserPermissions.ADMIN, EUserPermissions.MEMBER]);
+    }
+  });
+
+  it("offers the project and view export to every project role", () => {
+    for (const source of ["project", "view"] as const) {
+      expect(getExportProjectRoles(source)).toEqual([
+        EUserPermissions.ADMIN,
+        EUserPermissions.MEMBER,
+        EUserPermissions.GUEST,
+      ]);
+    }
   });
 });

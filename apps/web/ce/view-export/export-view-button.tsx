@@ -21,7 +21,7 @@ import { useProjectEstimates } from "@/hooks/store/estimates";
 import { useUserPermissions } from "@/hooks/store/user";
 import { useAppRouter } from "@/hooks/use-app-router";
 // local imports
-import { buildExportRequest, canExportLayout } from "./export-request";
+import { buildExportRequest, canExportLayout, getExportProjectRoles } from "./export-request";
 import type { TViewExportProvider, TViewExportSource } from "./export-request";
 import { ViewExportService } from "./view-export.service";
 import { waitForExport } from "./wait-for-export";
@@ -63,13 +63,7 @@ export const ExportViewButton = observer(function ExportViewButton(props: Props)
       [EUserPermissions.ADMIN, EUserPermissions.MEMBER],
       EUserPermissionsLevel.WORKSPACE,
       workspaceSlug
-    ) &&
-    allowPermissions(
-      [EUserPermissions.ADMIN, EUserPermissions.MEMBER, EUserPermissions.GUEST],
-      EUserPermissionsLevel.PROJECT,
-      workspaceSlug,
-      projectId
-    );
+    ) && allowPermissions(getExportProjectRoles(source), EUserPermissionsLevel.PROJECT, workspaceSlug, projectId);
   if (!canExport) return null;
 
   const openExports = () => router.push(`/${workspaceSlug}/settings/exports`);

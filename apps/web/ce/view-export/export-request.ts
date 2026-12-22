@@ -5,7 +5,7 @@
  */
 
 // FORK: PSR-117 -- what the screen shows, as an export request. Kept free of React so it is unit tested.
-import { SPREADSHEET_PROPERTY_LIST } from "@plane/constants";
+import { EUserPermissions, SPREADSHEET_PROPERTY_LIST } from "@plane/constants";
 import { EIssueLayoutTypes } from "@plane/types";
 import type { IIssueDisplayProperties } from "@plane/types";
 
@@ -21,6 +21,12 @@ export type TViewExportRequest = {
   order_by?: string;
   sub_issue: boolean;
 };
+
+/** Project roles that may export a list. Cycle and module pages refuse project guests, so their export does too. */
+export const getExportProjectRoles = (source: TViewExportSource): EUserPermissions[] =>
+  source === "cycle" || source === "module"
+    ? [EUserPermissions.ADMIN, EUserPermissions.MEMBER]
+    : [EUserPermissions.ADMIN, EUserPermissions.MEMBER, EUserPermissions.GUEST];
 
 type TProjectFeatures = {
   cycleView: boolean;
