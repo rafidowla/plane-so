@@ -26,7 +26,9 @@ test("shared work-item link denies a non-project member explicitly", async ({ pa
     await expect(page.getByText("You don't have access to this work item")).toBeVisible({
       timeout: 30_000,
     });
-    await expect(page.getByText(/not a member of this project/i)).toBeVisible();
+    // The /browse route uses upstream's no-access state (the fork's own copy was superseded in the
+    // Propel sync, see FORK: PSR-59 note in browse/[workItem]/page.tsx).
+    await expect(page.getByText(/Contact a project admin to request access/i)).toBeVisible();
     // The misleading copy must NOT be what the user sees.
     await expect(page.getByText(/does not exist/i)).toBeHidden();
   } finally {

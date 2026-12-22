@@ -45,6 +45,7 @@ import {
   getSubGroupIssueKeyActions,
 } from "./base-issues-utils";
 import type { IBaseIssueFilterStore } from "./issue-filter-helper.store";
+import { isMigrationUpdatePayload } from "./migration-update"; // FORK: PSR-143
 // FORK: PSR-126 — drop an edited item that no longer matches the active filter
 import { hasLeftRichFilter } from "@/plane-web/store/issue/rich-filter-match";
 
@@ -567,7 +568,9 @@ export abstract class BaseIssuesStore implements IBaseIssuesStore {
     let removedByFilter = false;
     try {
       // Update the Respective Stores
-      this.rootIssueStore.issues.updateIssue(issueId, data);
+      // FORK: PSR-143 — the editor's silent block-ID migration save (`skip_activity`) is not an edit: keep
+      // updated_at as it is, in step with the server, so the item does not jump in "Last updated".
+      this.rootIssueStore.issues.updateIssue(issueId, data, { touchUpdatedAt: !isMigrationUpdatePayload(data) });
       this.updateIssueList({ ...issueBeforeUpdate, ...data } as TIssue, issueBeforeUpdate);
       // FORK: PSR-126 — upstream leaves the item (and the count) as-is until the next fetch
       const issueAfterUpdate = { ...issueBeforeUpdate, ...data } as TIssue;

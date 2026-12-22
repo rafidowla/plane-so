@@ -26,7 +26,18 @@ export function useRunningTimer(workspaceSlug: string | undefined) {
       // Pick up timers started/stopped in another tab or device without a reload.
       // FORK: time-tracking-v2 — 15 s while the "Still working?" check is on (its random time is never
       // announced ahead, so polling is how a tab learns it is due), else 30 s (was 60 s).
-      refreshInterval: (latest) => getTimerPollInterval(latest?.id ? latest : undefined),
+      refreshInterval: (latest) => {
+        const running = !!latest?.id;
+        // FORK: PSR-132 — a hidden tab with no running timer has nothing to learn: stop polling until it is
+        // shown again (revalidateOnFocus resumes it). Visible tabs keep polling to pick up a timer started
+        // elsewhere.
+        if (!running && typeof document !== "undefined" && document.hidden) return 0;
+        return getTimerPollInterval(running ? latest : undefined);
+      },
+      // FORK: PSR-132 — keep polling in a hidden tab while a timer runs. The server stops a timer whose
+      // "Still working?" check goes unanswered; a hidden tab that stops polling never learns the check is
+      // due, so it never chimes or notifies and the timer is stopped behind the user's back.
+      refreshWhenHidden: true,
       revalidateOnFocus: true,
       // A failed poll must not make the indicator vanish while a timer is running.
       keepPreviousData: true,

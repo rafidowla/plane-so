@@ -11,9 +11,11 @@ export type TAttachmentPreviewKind = "image" | "pdf" | "text" | "video" | "audio
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico"]);
 const TEXT_EXTENSIONS = new Set(["txt", "log", "md", "csv", "json", "yaml", "yml"]);
-// Formats browsers can play natively. (.mov is h264/aac in practice and plays in
-// Safari/Chrome; .avi/.wmv/.mkv are not natively playable and fall through to download.)
-const VIDEO_EXTENSIONS = new Set(["mp4", "webm", "ogv", "m4v", "mov"]);
+// Every common video type opens in the in-app viewer. Browsers play mp4/webm/ogv/m4v/mov
+// (and sometimes mkv) natively. For wmv/avi (and any codec the browser rejects) the viewer's
+// <video> fires `error` and shows a "can't be played" message with a Download button, so we
+// never silently open a new tab.
+const VIDEO_EXTENSIONS = new Set(["mp4", "webm", "ogv", "m4v", "mov", "mkv", "avi", "wmv"]);
 const AUDIO_EXTENSIONS = new Set(["mp3", "wav", "ogg", "m4a", "aac", "flac"]);
 
 /** Accepts a full file name ("shot.png") or a bare extension ("png"). */

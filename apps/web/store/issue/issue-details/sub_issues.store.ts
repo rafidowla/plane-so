@@ -143,9 +143,12 @@ export class IssueSubIssuesStore implements IIssueSubIssuesStore {
       this.fetchOtherProjectProperties(workspaceSlug, otherProjectIds);
     }
     if (issueList) {
-      this.rootIssueDetailStore.rootIssueStore.issues.updateIssue(parentIssueId, {
-        sub_issues_count: issueList.length,
-      });
+      // local count sync only: must not bump updated_at (PSR-143)
+      this.rootIssueDetailStore.rootIssueStore.issues.updateIssue(
+        parentIssueId,
+        { sub_issues_count: issueList.length },
+        { touchUpdatedAt: false }
+      );
     }
 
     runInAction(() => {
@@ -186,10 +189,10 @@ export class IssueSubIssuesStore implements IIssueSubIssuesStore {
         });
       });
 
-      const issueIds = subIssues.map((issue) => issue.id);
+      const newSubIssueIds = subIssues.map((issue) => issue.id);
       update(this.subIssues, [parentIssueId], (issues) => {
-        if (!issues) return issueIds;
-        return concat(issues, issueIds);
+        if (!issues) return newSubIssueIds;
+        return concat(issues, newSubIssueIds);
       });
     });
 

@@ -71,6 +71,10 @@ from plane.utils.grouper import (
 from plane.utils.host import base_host
 from plane.utils.issue_delete import detach_sub_issues_not_created_by
 from plane.utils.serializers import writable_data
+from plane.utils.description_migration import (  # FORK: PSR-143
+    is_description_migration_save,
+    migration_description_fields,
+)
 from plane.utils.issue_filters import issue_filters
 from plane.utils.order_queryset import order_issue_queryset
 from plane.utils.paginator import GroupedOffsetPaginator, SubGroupedOffsetPaginator
@@ -719,6 +723,11 @@ class IssueViewSet(BaseViewSet):
 
         serializer = IssueCreateSerializer(issue, data=data, partial=True, context={"project_id": project_id})
         if serializer.is_valid():
+            # FORK: PSR-143 — the editor's block-ID migration save (first open of an API-written description)
+            # is not an edit: persist it without bumping updated_at, so the item does not jump in "Last updated".
+            if is_description_migration_save(skip_activity, data, serializer.validated_data, issue):
+                Issue.objects.filter(pk=issue.pk).update(**migration_description_fields(serializer.validated_data))
+                return Response(status=status.HTTP_204_NO_CONTENT)
             serializer.save()
             # Read-only fields are ignored on save, so they are not reported as changes either.
             # FORK: guest-access PSR-119 — log the guest-filtered ``data``, not the raw request body
