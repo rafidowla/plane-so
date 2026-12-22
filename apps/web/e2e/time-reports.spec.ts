@@ -202,7 +202,12 @@ test("Settings: rule edits are validated, then save", async ({ browser }) => {
     const newAutoStop = original.auto_stop_after_minutes + 5;
     await page.getByTestId("setting-auto_stop_after_minutes").fill(String(newAutoStop));
     await expect(page.getByTestId("settings-save")).toBeEnabled();
+    // Save is also disabled while the request is in flight, so wait for the response itself.
+    const saveDone = page.waitForResponse(
+      (r) => r.request().method() === "PATCH" && r.url().includes("/time/settings/")
+    );
     await page.getByTestId("settings-save").click();
+    expect((await saveDone).ok()).toBe(true);
     await expect(page.getByTestId("settings-save")).toBeDisabled();
     const saved = await (await admin.request.get(api("time/settings/"))).json();
     expect(saved.auto_stop_after_minutes).toBe(newAutoStop);
