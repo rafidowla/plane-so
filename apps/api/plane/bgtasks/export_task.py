@@ -16,6 +16,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 
 # Django imports
 from django.conf import settings
+from django.db import connection
 from django.utils import timezone
 from django.db.models import Prefetch, Q
 
@@ -276,6 +277,8 @@ def view_export_task(exporter_id: str):
         zip_buffer = create_zip_file([(export_file_name(project.identifier, spec["provider"]), content)])
         upload_to_s3(zip_buffer, exporter.workspace_id, exporter.token, slug)
     except SoftTimeLimitExceeded as e:
+        # The limit can land in the middle of a query and leave the connection busy; saving needs a fresh one.
+        connection.close()
         _fail_export(exporter, "This export took too long. Add a filter and try again.")
         log_exception(e)
     except ExportRefused as e:

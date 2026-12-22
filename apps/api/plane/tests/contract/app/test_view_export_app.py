@@ -11,6 +11,7 @@ so the tests open the very zip a person would download.
 import csv
 import io
 import json
+import signal
 import threading
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -809,16 +810,6 @@ class TestTooMuchWork:
             assert post_export(member, project).status_code == status.HTTP_409_CONFLICT
         count.assert_not_called()
 
-    def test_a_job_that_runs_too_long_is_marked_failed(self, project, issues, member, uploads):
-        assert (view_export_task.soft_time_limit, view_export_task.time_limit) == (300, 360)
-        export_id = queue_export(member, project)
-        with patch("plane.bgtasks.export_task.build_export_table", side_effect=SoftTimeLimitExceeded()):
-            exporter = run_job(export_id)
-
-        assert exporter.status == "failed"
-        assert exporter.reason == "This export took too long. Add a filter and try again."
-        assert uploads == []
-
     def test_one_person_cannot_ask_over_and_over(self, project, issues, member, create_user, queued):
         codes = []
         for _ in range(11):
@@ -887,6 +878,37 @@ class TestExportsAtTheSameMoment:
         code, committed_during_request = self._run_parallel([request, background_save])
         assert code == status.HTTP_201_CREATED
         assert committed_during_request
+
+
+@pytest.mark.django_db(transaction=True)
+class TestTimeLimit:
+    def test_a_job_stopped_in_the_middle_of_a_query_is_marked_failed(self, project, issues, member, uploads):
+        """Celery raises the soft limit from a signal, so it can land while the database is still answering."""
+        assert (view_export_task.soft_time_limit, view_export_task.time_limit) == (300, 360)
+        export_id = queue_export(member, project)
+
+        def time_is_up(signum, frame):
+            raise SoftTimeLimitExceeded()
+
+        def slow_table(*args):
+            signal.setitimer(signal.ITIMER_REAL, 0.5)
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_sleep(10)")
+
+        before = signal.signal(signal.SIGALRM, time_is_up)
+        try:
+            with patch("plane.bgtasks.export_task.build_export_table", side_effect=slow_table):
+                exporter = run_job(export_id)
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, before)
+
+        assert exporter.status == "failed"
+        assert exporter.reason == "This export took too long. Add a filter and try again."
+        assert uploads == []
+        # The person is not held back by the export that was stopped.
+        with patch("plane.app.views.exporter.base.view_export_task.delay"):
+            assert post_export(member, project).status_code == status.HTTP_201_CREATED
 
 
 SORT_CASES = json.loads((Path(__file__).parents[2] / "view_export_sort_cases.json").read_text())
