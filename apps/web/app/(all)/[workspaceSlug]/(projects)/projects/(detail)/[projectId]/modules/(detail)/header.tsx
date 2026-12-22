@@ -50,6 +50,8 @@ import { usePlatformOS } from "@/hooks/use-platform-os";
 // plane web imports
 import { CommonProjectBreadcrumbs } from "@/components/breadcrumbs/common";
 import { useProjectCrumbProps } from "@/components/breadcrumbs/use-project-crumb-props";
+// FORK: PSR-117
+import { ExportViewButton } from "@/plane-web/view-export";
 
 export const ModuleIssuesHeader = observer(function ModuleIssuesHeader() {
   // refs
@@ -65,9 +67,10 @@ export const ModuleIssuesHeader = observer(function ModuleIssuesHeader() {
   const { isMobile } = usePlatformOS();
   // store hooks
   const {
-    issuesFilter: { issueFilters },
+    issuesFilter,
     issues: { getGroupIssueCount },
   } = useIssues(EIssuesStoreType.MODULE);
+  const { issueFilters } = issuesFilter;
   const { updateFilters } = useIssuesActions(EIssuesStoreType.MODULE);
   const { getModuleById } = useModule();
   const { toggleCreateIssueModal } = useCommandPalette();
@@ -215,6 +218,8 @@ export const ModuleIssuesHeader = observer(function ModuleIssuesHeader() {
                 moduleViewDisabled={!currentProjectDetails?.module_view}
               />
             </FiltersDropdown>
+            {/* FORK: PSR-117 */}
+            <ExportViewButton source="module" sourceId={moduleId} issuesFilter={issuesFilter} />
           </div>
 
           {canUserCreateIssue ? (

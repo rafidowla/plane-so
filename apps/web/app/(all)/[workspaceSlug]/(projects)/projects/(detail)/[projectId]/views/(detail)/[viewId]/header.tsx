@@ -50,6 +50,8 @@ import { useAppRouter } from "@/hooks/use-app-router";
 // plane web imports
 import { CommonProjectBreadcrumbs } from "@/components/breadcrumbs/common";
 import { useProjectCrumbProps } from "@/components/breadcrumbs/use-project-crumb-props";
+// FORK: PSR-117
+import { ExportViewButton } from "@/plane-web/view-export";
 
 export const ProjectViewIssuesHeader = observer(function ProjectViewIssuesHeader() {
   // refs
@@ -64,8 +66,9 @@ export const ProjectViewIssuesHeader = observer(function ProjectViewIssuesHeader
   // store hooks
   const {
     issues: { getGroupIssueCount },
-    issuesFilter: { issueFilters, updateFilters },
+    issuesFilter,
   } = useIssues(EIssuesStoreType.PROJECT_VIEW);
+  const { issueFilters, updateFilters } = issuesFilter;
   const { toggleCreateIssueModal } = useCommandPalette();
   const { allowPermissions } = useUserPermissions();
 
@@ -264,6 +267,10 @@ export const ProjectViewIssuesHeader = observer(function ProjectViewIssuesHeader
               />
             </FiltersDropdown>
           )}
+          {/* FORK: PSR-117 */}
+          <div className="hidden md:block">
+            <ExportViewButton source="view" sourceId={viewId} issuesFilter={issuesFilter} />
+          </div>
         </>
         {canUserCreateIssue && (
           <>

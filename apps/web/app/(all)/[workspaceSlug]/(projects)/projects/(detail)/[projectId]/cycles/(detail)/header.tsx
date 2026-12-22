@@ -51,6 +51,8 @@ import useLocalStorage from "@/hooks/use-local-storage";
 // plane web imports
 import { CommonProjectBreadcrumbs } from "@/components/breadcrumbs/common";
 import { useProjectCrumbProps } from "@/components/breadcrumbs/use-project-crumb-props";
+// FORK: PSR-117
+import { ExportViewButton } from "@/plane-web/view-export";
 
 /** The breadcrumb switcher offers every cycle of the project, completed ones included. */
 const ALL_CYCLE_STATUSES: TCycleGroups[] = CYCLE_STATUS.map((status) => status.value);
@@ -68,9 +70,10 @@ export const CycleIssuesHeader = observer(function CycleIssuesHeader() {
   const { t } = useTranslation();
   // store hooks
   const {
-    issuesFilter: { issueFilters, updateFilters },
+    issuesFilter,
     issues: { getGroupIssueCount },
   } = useIssues(EIssuesStoreType.CYCLE);
+  const { issueFilters, updateFilters } = issuesFilter;
   const { getCycleById } = useCycle();
   const { toggleCreateIssueModal } = useCommandPalette();
   const { currentProjectDetails, loader } = useProject();
@@ -222,6 +225,8 @@ export const CycleIssuesHeader = observer(function CycleIssuesHeader() {
                 moduleViewDisabled={!currentProjectDetails?.module_view}
               />
             </FiltersDropdown>
+            {/* FORK: PSR-117 */}
+            <ExportViewButton source="cycle" sourceId={cycleId?.toString()} issuesFilter={issuesFilter} />
 
             {canUserCreateIssue && (
               <>

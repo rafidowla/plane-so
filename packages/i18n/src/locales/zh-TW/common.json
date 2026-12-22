@@ -906,5 +906,16 @@
     "properties": {
       "subscriber": "訂閱者"
     }
+  },
+  "view_export": {
+    "label": "匯出工作項目",
+    "started_title": "正在準備匯出",
+    "started_message": "檔案準備好後我們會通知您。",
+    "ready_title": "匯出已準備好",
+    "download": "下載",
+    "open_exports": "開啟匯出頁面",
+    "failed_title": "匯出失敗",
+    "failed_message": "請再試一次。",
+    "error_title": "無法匯出"
   }
 }

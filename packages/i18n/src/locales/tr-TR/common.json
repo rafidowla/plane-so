@@ -906,5 +906,16 @@
     "properties": {
       "subscriber": "Abone"
     }
+  },
+  "view_export": {
+    "label": "İş öğelerini dışa aktar",
+    "started_title": "Dışa aktarımınız hazırlanıyor",
+    "started_message": "Dosya hazır olduğunda size haber vereceğiz.",
+    "ready_title": "Dışa aktarımınız hazır",
+    "download": "İndir",
+    "open_exports": "Dışa aktarımları aç",
+    "failed_title": "Dışa aktarma başarısız oldu",
+    "failed_message": "Lütfen tekrar deneyin.",
+    "error_title": "Dışa aktarılamıyor"
   }
 }

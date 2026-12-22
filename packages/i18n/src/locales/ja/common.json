@@ -906,5 +906,16 @@
     "properties": {
       "subscriber": "購読者"
     }
+  },
+  "view_export": {
+    "label": "作業項目をエクスポート",
+    "started_title": "エクスポートを準備しています",
+    "started_message": "ファイルの準備ができたらお知らせします。",
+    "ready_title": "エクスポートの準備ができました",
+    "download": "ダウンロード",
+    "open_exports": "エクスポートを開く",
+    "failed_title": "エクスポートに失敗しました",
+    "failed_message": "もう一度お試しください。",
+    "error_title": "エクスポートできません"
   }
 }

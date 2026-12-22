@@ -906,5 +906,16 @@
     "properties": {
       "subscriber": "Подписчик"
     }
+  },
+  "view_export": {
+    "label": "Экспортировать рабочие элементы",
+    "started_title": "Готовим ваш экспорт",
+    "started_message": "Мы сообщим, когда файл будет готов.",
+    "ready_title": "Ваш экспорт готов",
+    "download": "Скачать",
+    "open_exports": "Открыть экспорты",
+    "failed_title": "Не удалось экспортировать",
+    "failed_message": "Повторите попытку.",
+    "error_title": "Экспорт невозможен"
   }
 }
