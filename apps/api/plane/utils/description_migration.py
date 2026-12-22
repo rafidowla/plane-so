@@ -32,6 +32,7 @@
 #       default cell, row, list, image and callout attributes.
 #   Every attribute the stored document has must survive unchanged; nothing may be removed.
 # Anything else, or any doubt, is a real edit and is saved the normal way (a harmless timestamp bump).
+# The comparison runs inside the request on user-written HTML, so its depth and total work are capped.
 
 import re
 from html.parser import HTMLParser
@@ -223,6 +224,16 @@ DEFAULT_COLUMN_WIDTH = "150"
 # Far above any real table; keeps a hostile colspan from building a huge string.
 MAX_COLSPAN = 100
 
+# Far above any real description (a list nested 40 deep is about 80 elements deep).
+MAX_DEPTH = 100
+# The comparison may look at both documents this many times over (plus a floor for very small ones) before it
+# gives up. A real first-open save needs only a few passes.
+WORK_PASSES = 8
+MIN_WORK = 10_000
+
+# The editor's block IDs are uuidv4() strings (packages/editor/src/extensions/unique-id/).
+_BLOCK_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
 _HEX_COLOR = re.compile(r"#(?:[0-9a-fA-F]{3}){1,2}")
 _EDITOR_COLOR_VARIABLE = re.compile(r"var\(--editor-colors-[a-z-]+-(?:background|text)\)")
 
@@ -258,6 +269,8 @@ class _StrictTreeBuilder(HTMLParser):
         element = _Element(tag, {name: "" if value is None else value for name, value in attrs})
         self._stack[-1].children.append(element)
         if tag not in VOID_TAGS:
+            if len(self._stack) > MAX_DEPTH:
+                raise UnsupportedHTML("nested too deeply")
             self._stack.append(element)
 
     def handle_startendtag(self, tag, attrs):
@@ -370,9 +383,9 @@ def _css_color(value):
 def _style_declarations(value: str) -> list:
     """``style`` without its spacing, so "a: b;" and "a:b" (the sanitiser's form) compare equal."""
     return [
-        tuple(part.strip() for part in declaration.split(":", 1))
+        tuple(part.strip(HTML_WHITESPACE) for part in declaration.split(":", 1))
         for declaration in value.split(";")
-        if declaration.strip()
+        if declaration.strip(HTML_WHITESPACE)
     ]
 
 
@@ -392,7 +405,7 @@ def _table_style(old: _Element) -> list:
 def _editor_adds_attribute(old: _Element, new: _Element, name: str, value: str) -> bool:
     tag = new.tag
     if name == "data-id":
-        return tag in DATA_ID_TAGS and value != ""
+        return tag in DATA_ID_TAGS and _BLOCK_ID.fullmatch(value) is not None
     if name == "data-tight":
         return value == "true" and _becomes_tight_list(old)
     if name == "data-checked":
@@ -441,32 +454,82 @@ def _same_attrs(old: _Element, new: _Element) -> bool:
     return old_tokens <= new_tokens and (new_tokens - old_tokens) <= allowed
 
 
-def _same_node(old, new) -> bool:
+def _size(element: _Element) -> int:
+    """How much there is to read in ``element`` itself: its attributes, text and child slots."""
+    return (
+        1
+        + sum(len(value) for value in element.attrs.values())
+        + sum(len(child) if isinstance(child, str) else 1 for child in element.children)
+    )
+
+
+def _document_size(root: _Element) -> int:
+    total, pending = 0, [root]
+    while pending:
+        element = pending.pop()
+        total += _size(element)
+        pending.extend(child for child in element.children if isinstance(child, _Element))
+    return total
+
+
+class _WorkBudget:
+    """Caps the work of one comparison.
+
+    Several rewrites are tried one after another at the same element, so without a cap a crafted document could
+    double the work with each level of nesting. Running out raises, which ends the whole comparison.
+    """
+
+    def __init__(self, limit: int):
+        self.left = limit
+
+    def spend(self, element: _Element) -> None:
+        # One comparison reads the element and, for some rewrites, its children too.
+        self.left -= _size(element) + sum(_size(child) for child in element.children if isinstance(child, _Element))
+        if self.left < 0:
+            raise UnsupportedHTML("too much work to compare")
+
+
+def _same_node(old, new, budget: _WorkBudget) -> bool:
     if isinstance(old, str) or isinstance(new, str):
         return isinstance(old, str) and isinstance(new, str) and old == new
+    budget.spend(old)
+    budget.spend(new)
     if old.tag == "hr" and new.tag == "div":
         return _same_horizontal_rule(old, new)
     if TAG_ALIASES.get(old.tag, old.tag) != new.tag or not _same_attrs(old, new):
         return False
     old_children, new_children = _significant(old), _significant(new)
-    if _same_sequence(old_children, new_children):
+    if _same_sequence(old_children, new_children, budget):
         return True
     if new.tag in ("pre", "code"):
         # Text in code is exact, apart from the last newline of a code block.
         return new.tag == "pre" and _same_code_block(old_children, new_children)
-    if _same_sequence(_show_newlines(old_children), new_children):
+    if _same_with_shown_newlines(old_children, new_children, budget):
         return True
-    if _is_task_item(new) and _same_task_item(new, old_children, new_children):
+    if _is_task_item(new) and _same_task_item(new, old_children, new_children, budget):
         return True
     if new.tag == "table":
-        return _same_table(old_children, new_children)
+        return _same_table(old_children, new_children, budget)
     if new.tag == "div" and new.attrs.get("data-type") == "horizontalRule":
         return not old_children and _is_rule_body(new_children)
-    return _wraps_content(old) and _same_wrapped_content(old.tag, old_children, new_children)
+    return _wraps_content(old) and _same_wrapped_content(old.tag, old_children, new_children, budget)
 
 
-def _same_sequence(old_children: list, new_children: list) -> bool:
-    return len(old_children) == len(new_children) and all(map(_same_node, old_children, new_children))
+def _same_sequence(old_children: list, new_children: list, budget: _WorkBudget) -> bool:
+    if len(old_children) != len(new_children):
+        return False
+    # Text is cheap to compare: settle it first, before descending into any element.
+    for old, new in zip(old_children, new_children):
+        if (isinstance(old, str) or isinstance(new, str)) and old != new:
+            return False
+    return all(_same_node(old, new, budget) for old, new in zip(old_children, new_children))
+
+
+def _same_with_shown_newlines(old_children: list, new_children: list, budget: _WorkBudget) -> bool:
+    # Without a newline the two readings are identical, and that one was already compared.
+    if not any(isinstance(child, str) and "\n" in child for child in old_children):
+        return False
+    return _same_sequence(_show_newlines(old_children), new_children, budget)
 
 
 def _show_newlines(children: list) -> list:
@@ -502,7 +565,7 @@ def _wraps_content(old: _Element) -> bool:
     return old.tag in WRAPPING_TAGS or _is_callout(old)
 
 
-def _same_wrapped_content(tag: str, old_children: list, new_children: list) -> bool:
+def _same_wrapped_content(tag: str, old_children: list, new_children: list, budget: _WorkBudget) -> bool:
     """The editor wraps leading inline content in a paragraph:
     ``<li>a<ul>..</ul></li>`` becomes ``<li><p>a</p><ul>..</ul></li>``."""
     run = 0
@@ -520,16 +583,16 @@ def _same_wrapped_content(tag: str, old_children: list, new_children: list) -> b
         return False
     content = _significant(paragraph)
     leading = old_children[:run]
-    return (_same_sequence(leading, content) or _same_sequence(_show_newlines(leading), content)) and _same_sequence(
-        old_children[run:], new_children[1:]
-    )
+    return (
+        _same_sequence(leading, content, budget) or _same_with_shown_newlines(leading, content, budget)
+    ) and _same_sequence(old_children[run:], new_children[1:], budget)
 
 
 def _is_bare(node, tag: str) -> bool:
     return isinstance(node, _Element) and node.tag == tag and not node.attrs
 
 
-def _same_task_item(new: _Element, old_children: list, new_children: list) -> bool:
+def _same_task_item(new: _Element, old_children: list, new_children: list, budget: _WorkBudget) -> bool:
     """``<li data-type="taskItem">x</li>`` gets the checkbox ``<label>`` and a ``<div>`` around its content."""
     if len(new_children) != 2 or not (_is_bare(new_children[0], "label") and _is_bare(new_children[1], "div")):
         return False
@@ -547,7 +610,7 @@ def _same_task_item(new: _Element, old_children: list, new_children: list) -> bo
     if attrs != {"type": "checkbox"}:
         return False
     content = _significant(body)
-    return _same_sequence(old_children, content) or _same_wrapped_content("li", old_children, content)
+    return _same_sequence(old_children, content, budget) or _same_wrapped_content("li", old_children, content, budget)
 
 
 def _table_rows(children: list):
@@ -567,12 +630,12 @@ def _table_rows(children: list):
     return rows
 
 
-def _same_table(old_children: list, new_children: list) -> bool:
+def _same_table(old_children: list, new_children: list, budget: _WorkBudget) -> bool:
     """The editor keeps every row, in order, inside a single ``<tbody>``."""
     if len(new_children) != 1 or not _is_bare(new_children[0], "tbody"):
         return False
     rows = _table_rows(old_children)
-    return rows is not None and _same_sequence(rows, _significant(new_children[0]))
+    return rows is not None and _same_sequence(rows, _significant(new_children[0]), budget)
 
 
 def _is_rule_body(children: list) -> bool:
@@ -594,13 +657,14 @@ def _same_description(old_html, new_html) -> bool:
         # An empty description (None, "" or only whitespace) never matches: the first content is a real edit.
         if not old_children or not new_children:
             return False
-        return _same_sequence(old_children, new_children)
-    except Exception:  # UnsupportedHTML, or anything unexpected (deep nesting, parser error): fail closed
+        budget = _WorkBudget(MIN_WORK + WORK_PASSES * (_document_size(old_root) + _document_size(new_root)))
+        return _same_sequence(old_children, new_children, budget)
+    except Exception:  # UnsupportedHTML (including a cap reached), or a parser error: fail closed
         return False
 
 
 def _is_truthy_flag(value) -> bool:
-    return value is True or (isinstance(value, str) and value.strip().lower() == "true")
+    return value is True or (isinstance(value, str) and value.strip(HTML_WHITESPACE).lower() == "true")
 
 
 def is_description_migration_save(skip_activity, data, validated_data, issue) -> bool:

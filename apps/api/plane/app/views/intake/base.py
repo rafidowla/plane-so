@@ -475,7 +475,10 @@ class IntakeIssueViewSet(BaseViewSet):
         # Both serializers are valid, now save them
         if is_migration_save:
             # FORK: PSR-143 — only the editor's block IDs changed: keep updated_at and write no history
-            Issue.objects.filter(pk=issue.pk).update(**migration_description_fields(issue_serializer.validated_data))
+            # Only over the text that was checked: an edit saved since then is kept, and nothing is written.
+            Issue.objects.filter(pk=issue.pk, description_html=issue.description_html).update(
+                **migration_description_fields(issue_serializer.validated_data)
+            )
         elif issue_serializer:
             issue_serializer.save()
 

@@ -728,7 +728,10 @@ class IssueViewSet(BaseViewSet):
             # FORK: PSR-143 — the editor's block-ID migration save (first open of an API-written description)
             # is not an edit: persist it without bumping updated_at, so the item does not jump in "Last updated".
             if is_description_migration_save(skip_activity, data, serializer.validated_data, issue):
-                Issue.objects.filter(pk=issue.pk).update(**migration_description_fields(serializer.validated_data))
+                # Only over the text that was checked: an edit saved since then is kept, and nothing is written.
+                Issue.objects.filter(pk=issue.pk, description_html=issue.description_html).update(
+                    **migration_description_fields(serializer.validated_data)
+                )
                 return Response(status=status.HTTP_204_NO_CONTENT)
             serializer.save()
             # Read-only fields are ignored on save, so they are not reported as changes either.

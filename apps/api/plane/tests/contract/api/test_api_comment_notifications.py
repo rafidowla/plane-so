@@ -5,6 +5,7 @@
 # FORK: comments added, edited or deleted through the public API (the MCP connector) notify like the web app.
 # The activity and notification tasks run for real (inline), so the assertions are on the rows a person sees.
 
+import json
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -276,3 +277,55 @@ class TestEditAndDelete:
         )
         assert response.status_code == status.HTTP_403_FORBIDDEN
         assert not Notification.objects.exists()
+
+
+def _bad_mention(identifier):
+    attr = "" if identifier is None else f' entity_identifier="{identifier}"'
+    return f'<p><mention-component entity_name="user_mention"{attr} id="m-bad"></mention-component></p>'
+
+
+BAD_IDS = pytest.mark.parametrize("bad", ["not-a-uuid", "", None], ids=["junk", "empty", "missing"])
+
+
+@pytest.mark.contract
+class TestAMalformedMentionDoesNotStopTheOthers:
+    @BAD_IDS
+    def test_comment(self, world, tasks, bad):
+        subscribe(world.i_open, world.project_admin)
+        post(world, "member", world.i_open, mention(world.guest) + _bad_mention(bad))
+        assert [n.sender for n in received(world.guest)] == [MENTIONED]
+        assert received(world.project_admin).count() == 1
+
+    @BAD_IDS
+    def test_description(self, world, tasks, bad):
+        subscribe(world.i_open, world.project_admin)
+        with patch("plane.api.views.issue.model_activity.delay"):
+            response = world.c["member"].patch(
+                f"/api/v1/workspaces/{world.ws.slug}/projects/{world.open.id}/work-items/{world.i_open.id}/",
+                # The priority change is what a subscriber is told about: a description edit alone tells them nothing.
+                {"description_html": mention(world.guest) + _bad_mention(bad), "priority": "high"},
+                format="json",
+            )
+        assert response.status_code == status.HTTP_200_OK, response.data
+        assert MENTIONED in [n.sender for n in received(world.guest)]
+        assert received(world.project_admin).count() == 1
+
+
+@pytest.mark.contract
+class TestCommentEditSendsOnlyAcceptedFields:
+    def test_a_description_key_mentions_and_subscribes_nobody(self, world, tasks):
+        comment_id = post(world, "member", world.i_open, "<p>first</p>").data["id"]
+        Notification.objects.all().delete()
+
+        with patch("plane.api.views.issue.model_activity.delay") as webhook:
+            response = world.c["member"].patch(
+                url(world, world.i_open, comment_id),
+                {"comment_html": "<p>second</p>", "description_html": mention(world.guest), "junk": "x"},
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.data
+        assert not IssueSubscriber.objects.filter(issue=world.i_open, subscriber=world.guest).exists()
+        assert not received(world.guest).exists()
+        assert json.loads(tasks.activity.call_args.kwargs["requested_data"]) == {"comment_html": "<p>second</p>"}
+        assert dict(webhook.call_args.kwargs["requested_data"]) == {"comment_html": "<p>second</p>"}

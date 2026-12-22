@@ -114,20 +114,30 @@ def extract_mentions_as_subscribers(project_id, issue_id, mentions):
     return bulk_mention_subscribers
 
 
+# FORK: mention ids come from user-written HTML
+def valid_mention_ids(mention_tags):
+    """The user ids of ``mention_tags``, without duplicates. A tag with no readable id is skipped, so one bad
+    mention cannot abort the task and leave everybody else untold."""
+    ids = set()
+    for mention_tag in mention_tags:
+        try:
+            ids.add(str(UUID(mention_tag.get("entity_identifier"))))
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return list(ids)
+
+
 # Parse Issue Description & extracts mentions
 def extract_mentions(issue_instance):
     try:
         # issue_instance has to be a dictionary passed, containing the description_html and other set of activity data. # noqa: E501
-        mentions = []
         # Convert string to dictionary
         data = json.loads(issue_instance)
         html = data.get("description_html")
         soup = BeautifulSoup(html, "html.parser")
         mention_tags = soup.find_all("mention-component", attrs={"entity_name": "user_mention"})
 
-        mentions = [mention_tag["entity_identifier"] for mention_tag in mention_tags]
-
-        return list(set(mentions))
+        return valid_mention_ids(mention_tags)
     except Exception:
         return []
 
@@ -135,12 +145,9 @@ def extract_mentions(issue_instance):
 # =========== Comment Parsing and notification Functions ======================
 def extract_comment_mentions(comment_value):
     try:
-        mentions = []
         soup = BeautifulSoup(comment_value, "html.parser")
         mentions_tags = soup.find_all("mention-component", attrs={"entity_name": "user_mention"})
-        for mention_tag in mentions_tags:
-            mentions.append(mention_tag["entity_identifier"])
-        return list(set(mentions))
+        return valid_mention_ids(mentions_tags)
     except Exception:
         return []
 

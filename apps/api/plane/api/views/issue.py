@@ -1866,7 +1866,6 @@ class IssueCommentDetailAPIEndpoint(BaseAPIView):
         denied = guest_archived_comment_denied(request.user, project_id, issue_comment.issue)
         if denied:
             return denied
-        requested_data = json.dumps(self.request.data, cls=DjangoJSONEncoder)
         current_instance = json.dumps(IssueCommentSerializer(issue_comment).data, cls=DjangoJSONEncoder)
 
         # Validation check if the issue already exists
@@ -1891,9 +1890,14 @@ class IssueCommentDetailAPIEndpoint(BaseAPIView):
         serializer = IssueCommentCreateSerializer(issue_comment, data=request.data, partial=True)
         if serializer.is_valid():
             serializer.save()
+            # FORK: only what the comment accepts reaches the tasks: a stray ``description_html`` in the body
+            # would otherwise be read as a description mention and subscribe someone.
+            accepted_data = {
+                key: request.data[key] for key in IssueCommentCreateSerializer.Meta.fields if key in request.data
+            }
             issue_activity.delay(
                 type="comment.activity.updated",
-                requested_data=requested_data,
+                requested_data=json.dumps(accepted_data, cls=DjangoJSONEncoder),
                 actor_id=str(request.user.id),
                 issue_id=str(issue_id),
                 project_id=str(project_id),
@@ -1906,7 +1910,7 @@ class IssueCommentDetailAPIEndpoint(BaseAPIView):
             model_activity.delay(
                 model_name="issue_comment",
                 model_id=str(pk),
-                requested_data=request.data,
+                requested_data=accepted_data,
                 current_instance=current_instance,
                 actor_id=request.user.id,
                 slug=slug,

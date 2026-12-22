@@ -13,9 +13,10 @@ deployment's configured app URL.
 """
 
 import pytest
+from uuid import uuid4
 from unittest.mock import MagicMock, patch
 
-from plane.bgtasks.email_notification_task import send_email_notification
+from plane.bgtasks.email_notification_task import process_mention, send_email_notification
 from plane.db.models import EmailNotificationLog, Issue, ProjectIdentifier, State
 from plane.tests.factories import ProjectFactory, UserFactory, WorkspaceFactory
 
@@ -150,3 +151,24 @@ class TestSendEmailNotificationOriginFallback:
         html_content = sent_email.attach_alternative.call_args[0][0]
         assert "https://cached-origin.example.com" in html_content
         assert "https://app.example.com" not in html_content
+
+
+@pytest.mark.unit
+class TestProcessMention:
+    """One unreadable mention must not cost the receiver the whole email."""
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize(
+        "attr",
+        ['entity_identifier="not-a-uuid"', 'entity_identifier=""', "", 'entity_identifier="%s"' % uuid4()],
+        ids=["junk", "empty", "missing", "unknown-user"],
+    )
+    def test_a_bad_mention_is_skipped(self, attr):
+        user = UserFactory(display_name="Sam")
+        html = (
+            f'<p><mention-component entity_identifier="{user.id}"></mention-component> and '
+            f"<mention-component {attr}></mention-component> agree</p>"
+        )
+        result = process_mention(html)
+        assert "@Sam and " in result
+        assert " agree" in result

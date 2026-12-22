@@ -61,7 +61,7 @@ def url(issue):
 
 
 # What the editor sends back after it adds its block IDs and default classes to "<p>Written by MCP</p>".
-MIGRATED_HTML = '<p class="editor-paragraph-block" data-id="blk-1">Written by MCP</p>'
+MIGRATED_HTML = '<p class="editor-paragraph-block" data-id="0b1e7d52-9c3a-4f10-8a51-000000000001">Written by MCP</p>'
 
 
 def set_description(issue, html):
@@ -87,7 +87,7 @@ class TestDescriptionMigrationUpdatedAt:
         assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
         issue.refresh_from_db()
         assert issue.updated_at == OLD_UPDATED_AT
-        assert "blk-1" in issue.description_html
+        assert "0b1e7d52-9c3a-4f10-8a51-000000000001" in issue.description_html
         assert issue.description_stripped == "Written by MCP"
 
     def test_normal_description_edit_bumps_updated_at(self, member_client, issue):
@@ -129,12 +129,14 @@ class TestDescriptionMigrationUpdatedAt:
             issue, "<h2>Plan</h2>\n<p>First</p>\n<p>Second</p>\n<ul>\n<li>one</li>\n<li>two</li>\n</ul>"
         )
         migrated = (
-            '<h2 class="editor-heading-block" data-id="a">Plan</h2>'
-            '<p class="editor-paragraph-block" data-id="b">First</p>'
-            '<p class="editor-paragraph-block" data-id="c">Second</p>'
-            '<ul class="list-disc pl-7 space-y-(--list-spacing-y)" data-id="d">'
-            '<li class="not-prose space-y-2" data-id="e"><p class="editor-paragraph-block" data-id="f">one</p></li>'
-            '<li class="not-prose space-y-2" data-id="g"><p class="editor-paragraph-block" data-id="h">two</p></li>'
+            '<h2 class="editor-heading-block" data-id="00000000-0000-4000-8000-000000000061">Plan</h2>'
+            '<p class="editor-paragraph-block" data-id="00000000-0000-4000-8000-000000000062">First</p>'
+            '<p class="editor-paragraph-block" data-id="00000000-0000-4000-8000-000000000063">Second</p>'
+            '<ul class="list-disc pl-7 space-y-(--list-spacing-y)" data-id="00000000-0000-4000-8000-000000000064">'
+            '<li class="not-prose space-y-2" data-id="00000000-0000-4000-8000-000000000065">'
+            '<p class="editor-paragraph-block" data-id="00000000-0000-4000-8000-000000000066">one</p></li>'
+            '<li class="not-prose space-y-2" data-id="00000000-0000-4000-8000-000000000067">'
+            '<p class="editor-paragraph-block" data-id="00000000-0000-4000-8000-000000000068">two</p></li>'
             "</ul>"
         )
 
@@ -143,13 +145,16 @@ class TestDescriptionMigrationUpdatedAt:
         assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
         issue.refresh_from_db()
         assert issue.updated_at == OLD_UPDATED_AT
-        assert 'data-id="h"' in issue.description_html
+        assert 'data-id="00000000-0000-4000-8000-000000000068"' in issue.description_html
 
     def test_entities_are_a_migration(self, member_client, issue):
         issue = set_description(issue, "<p>Tom &amp; Jerry&nbsp;&lt;3</p>")
 
         response = migrate(
-            member_client, issue, '<p class="editor-paragraph-block" data-id="x">Tom &amp; Jerry&nbsp;&lt;3</p>'
+            member_client,
+            issue,
+            '<p class="editor-paragraph-block" data-id="00000000-0000-4000-8000-000000000078">Tom &amp; '
+            "Jerry&nbsp;&lt;3</p>",
         )
 
         assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
@@ -163,7 +168,8 @@ class TestDescriptionMigrationUpdatedAt:
         response = migrate(
             member_client,
             issue,
-            '<p class="editor-paragraph-block" data-id="x">See <a target="_blank" rel="noopener noreferrer nofollow" '
+            '<p class="editor-paragraph-block" data-id="00000000-0000-4000-8000-000000000078">See <a '
+            'target="_blank" rel="noopener noreferrer nofollow" '
             'class="text-accent-secondary underline" href="https://example.com/a">the doc</a></p>',
         )
 
@@ -228,12 +234,14 @@ class TestDescriptionMigrationUpdatedAt:
         assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
         issue.refresh_from_db()
         assert issue.updated_at > OLD_UPDATED_AT
-        assert "blk-1" in issue.description_html
+        assert "0b1e7d52-9c3a-4f10-8a51-000000000001" in issue.description_html
 
     def test_changed_ruby_text_bumps_updated_at(self, member_client, issue):
         issue = set_description(issue, "<p><ruby>漢<rt>kan</rt></ruby></p>")
 
-        response = migrate(member_client, issue, '<p data-id="x"><ruby>漢<rt>evil</rt></ruby></p>')
+        response = migrate(
+            member_client, issue, '<p data-id="00000000-0000-4000-8000-000000000078"><ruby>漢<rt>evil</rt></ruby></p>'
+        )
 
         assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
         issue.refresh_from_db()
@@ -243,7 +251,9 @@ class TestDescriptionMigrationUpdatedAt:
     def test_removed_space_inside_inline_element_bumps_updated_at(self, member_client, issue):
         issue = set_description(issue, "<p>a<strong> </strong>b</p>")
 
-        response = migrate(member_client, issue, '<p data-id="x">a<strong></strong>b</p>')
+        response = migrate(
+            member_client, issue, '<p data-id="00000000-0000-4000-8000-000000000078">a<strong></strong>b</p>'
+        )
 
         assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
         issue.refresh_from_db()
@@ -264,14 +274,16 @@ class TestDescriptionMigrationUpdatedAt:
         response = migrate(
             member_client,
             issue,
-            '<p class="editor-paragraph-block" data-id="p">x</p><image-component src="asset-1" width="35%" '
-            'height="auto" alignment="left" status="pending" data-id="i"></image-component>',
+            '<p class="editor-paragraph-block" data-id="00000000-0000-4000-8000-000000000070">x</p>'
+            '<image-component src="asset-1" width="35%" '
+            'height="auto" alignment="left" status="pending" data-id="00000000-0000-4000-8000-000000000069">'
+            "</image-component>",
         )
 
         assert response.status_code == status.HTTP_204_NO_CONTENT, response.data
         issue.refresh_from_db()
         assert issue.updated_at == OLD_UPDATED_AT
-        assert 'data-id="i"' in issue.description_html
+        assert 'data-id="00000000-0000-4000-8000-000000000069"' in issue.description_html
 
     def test_non_member_cannot_use_migration_save(self, workspace, issue):
         outsider = User.objects.create(email=f"out-{uuid4().hex[:8]}@plane.so", username=f"out_{uuid4().hex[:8]}")
@@ -282,4 +294,4 @@ class TestDescriptionMigrationUpdatedAt:
 
         assert response.status_code in (status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND)
         issue.refresh_from_db()
-        assert "blk-1" not in issue.description_html
+        assert "0b1e7d52-9c3a-4f10-8a51-000000000001" not in issue.description_html

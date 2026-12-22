@@ -31,6 +31,7 @@ from plane.db.models import (
     WorkspaceMember,
 )
 from plane.utils.content_validator import validate_html_content
+from plane.utils.description_migration import is_description_migration_save
 from plane.utils.html_processor import strip_tags
 
 CAPTURES = json.loads((Path(__file__).parents[2] / "unit" / "utils" / "editor_migration_captures.json").read_text())
@@ -42,7 +43,7 @@ ROLES = ["admin", "project_admin", "member", "guest"]
 STORED = '<p>See <a href="https://example.com/a">the plan</a></p>'
 # The same content as the editor writes it back on first open.
 MIGRATED = (
-    '<p class="editor-paragraph-block" data-id="blk-1">See '
+    '<p class="editor-paragraph-block" data-id="0b1e7d52-9c3a-4f10-8a51-000000000001">See '
     '<a target="_blank" rel="noopener noreferrer" href="https://example.com/a">the plan</a></p>'
 )
 # Looks like the save above, but points the link somewhere else.
@@ -145,7 +146,10 @@ class TestHandMadeSkipActivity:
     @pytest.mark.parametrize("who", ROLES)
     @pytest.mark.parametrize(
         "html",
-        [HIDDEN_CHANGE, '<p class="editor-paragraph-block" data-id="blk-1">Something else</p>'],
+        [
+            HIDDEN_CHANGE,
+            '<p class="editor-paragraph-block" data-id="0b1e7d52-9c3a-4f10-8a51-000000000001">Something else</p>',
+        ],
         ids=["link-target", "text"],
     )
     def test_hidden_description_change_is_recorded(self, world, activity, who, html):
@@ -241,7 +245,7 @@ class TestTrueMigrationSave:
 
         assert response.status_code in (status.HTTP_403_FORBIDDEN, status.HTTP_404_NOT_FOUND)
         issue.refresh_from_db()
-        assert "blk-1" not in issue.description_html
+        assert "0b1e7d52-9c3a-4f10-8a51-000000000001" not in issue.description_html
         assert activity_types(activity) == []
 
 
@@ -302,3 +306,52 @@ class TestIntake:
         assert response.status_code == status.HTTP_200_OK, getattr(response, "data", None)
         assert "issue.activity.updated" in activity_types(intake_activity)
         assert_normal_edit(issue, world.users["admin"])
+
+
+CONCURRENT = "<p>Saved by someone else in between</p>"
+
+
+def edit_between_check_and_write(views, issue):
+    """Run the real migration check, then change the stored description before the view writes."""
+
+    def check(*args):
+        verdict = is_description_migration_save(*args)
+        assert verdict is True
+        Issue.objects.filter(pk=issue.pk).update(description_html=CONCURRENT)
+        return verdict
+
+    return mock.patch(f"{views}.is_description_migration_save", side_effect=check)
+
+
+@pytest.mark.contract
+@pytest.mark.django_db
+class TestMigrationWriteDoesNotOverwriteANewerEdit:
+    @pytest.mark.parametrize("who", ["admin", "guest"])
+    def test_work_item(self, world, activity, who):
+        issue = world.item(who)
+
+        with edit_between_check_and_write(ISSUE_VIEWS, issue):
+            response = world.clients[who].patch(
+                world.url(issue), {"description_html": MIGRATED, "skip_activity": "true"}, format="json"
+            )
+
+        assert response.status_code == status.HTTP_204_NO_CONTENT, getattr(response, "data", None)
+        assert activity_types(activity) == []
+        assert_untouched(issue, world.users["admin"])
+        assert issue.description_html == CONCURRENT
+
+    @pytest.mark.parametrize("who", ["admin", "guest"])
+    def test_intake_item(self, world, intake_activity, who):
+        issue = world.intake_item(who)
+
+        with edit_between_check_and_write(INTAKE_VIEWS, issue):
+            response = world.clients[who].patch(
+                world.intake_url(issue),
+                {"issue": {"description_html": MIGRATED, "skip_activity": "true"}},
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_200_OK, getattr(response, "data", None)
+        assert activity_types(intake_activity) == []
+        assert_untouched(issue, world.users["admin"])
+        assert issue.description_html == CONCURRENT

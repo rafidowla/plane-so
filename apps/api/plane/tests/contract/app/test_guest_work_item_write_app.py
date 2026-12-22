@@ -568,7 +568,12 @@ class TestGuestIntake:
         with mock.patch(f"{INTAKE_VIEWS}.issue_activity") as activity:
             r = world.c["admin"].patch(
                 self.url(world, issue),
-                {"issue": {"description_html": '<p data-id="blk-1">x</p>', "skip_activity": "true"}},
+                {
+                    "issue": {
+                        "description_html": '<p data-id="0b1e7d52-9c3a-4f10-8a51-000000000001">x</p>',
+                        "skip_activity": "true",
+                    }
+                },
                 format="json",
             )
         assert r.status_code == status.HTTP_200_OK, getattr(r, "data", None)

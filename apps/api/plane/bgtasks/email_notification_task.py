@@ -5,6 +5,7 @@
 import logging
 import re
 from datetime import datetime
+from uuid import UUID
 
 from bs4 import BeautifulSoup
 
@@ -139,11 +140,14 @@ def process_mention(mention_component):
     soup = BeautifulSoup(mention_component, "html.parser")
     mentions = soup.find_all("mention-component")
     for mention in mentions:
-        user_id = mention["entity_identifier"]
-        user = User.objects.get(pk=user_id)
-        user_name = user.display_name
-        highlighted_name = f"@{user_name}"
-        mention.replace_with(highlighted_name)
+        # FORK: an unreadable or unknown id is left as it is; it must not cost the receiver the whole email
+        try:
+            user = User.objects.filter(pk=UUID(mention.get("entity_identifier"))).first()
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if user is None:
+            continue
+        mention.replace_with(f"@{user.display_name}")
     return str(soup)
 
 
