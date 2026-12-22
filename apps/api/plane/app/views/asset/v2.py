@@ -611,7 +611,7 @@ class WorkspaceFileAssetEndpoint(BaseAPIView):
         # get the asset id
         asset = FileAsset.objects.get(id=asset_id, workspace__slug=slug)
         # enforce project-level access for project-bound assets
-        if not asset.is_project_accessible_to(request.user):
+        if not asset.is_project_accessible_to(request.user, for_read=True):
             return Response(
                 {"error": "You don't have access to this asset."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -852,7 +852,7 @@ class ProjectAssetEndpoint(BaseAPIView):
         # get the asset id
         asset = FileAsset.objects.get(workspace__slug=slug, project_id=project_id, pk=pk)
         # A restricted guest only reaches the assets of issues they created.
-        if not asset.is_project_accessible_to(request.user):
+        if not asset.is_project_accessible_to(request.user, for_read=True):
             return Response(
                 {"error": "You don't have access to this asset."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -1201,7 +1201,7 @@ class WorkspaceAssetDownloadEndpoint(BaseAPIView):
             )
 
         # A project-bound asset requires active membership of its project.
-        if not asset.is_project_accessible_to(request.user):
+        if not asset.is_project_accessible_to(request.user, for_read=True):
             return Response(
                 {"error": "You don't have access to this asset."},
                 status=status.HTTP_403_FORBIDDEN,
@@ -1236,7 +1236,7 @@ class ProjectAssetDownloadEndpoint(BaseAPIView):
             )
 
         # A restricted guest only reaches the assets of issues they created.
-        if not asset.is_project_accessible_to(request.user):
+        if not asset.is_project_accessible_to(request.user, for_read=True):
             return Response(
                 {"error": "You don't have access to this asset."},
                 status=status.HTTP_403_FORBIDDEN,

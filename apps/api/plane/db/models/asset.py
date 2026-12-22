@@ -104,7 +104,7 @@ class FileAsset(BaseModel):
 
         return None
 
-    def is_project_accessible_to(self, user):
+    def is_project_accessible_to(self, user, for_read=False):
         """Return whether ``user`` may read this asset within its project.
 
         The user must be an active member of the project that owns the asset. That is
@@ -115,6 +115,9 @@ class FileAsset(BaseModel):
         together with those issues' comments, and the project cover: the rule
         ``issue_hidden_from_guest`` applies to the issue sub-resource endpoints.
         Draft assets are only reachable by the user who created them.
+
+        FORK: with ``for_read`` (the endpoints that only serve the file) a restricted
+        guest also reaches an image they uploaded that is not linked to anything yet.
 
         Callers still check workspace access (the endpoint's permission class or
         ``allow_permission(..., level="WORKSPACE")``). Lives on the model so the app and
@@ -176,5 +179,16 @@ class FileAsset(BaseModel):
             return owner.get("issue__created_by_id") == user.id
         if self.comment_id:
             return owner.get("comment__issue__created_by_id") == user.id
+        # FORK: an image the guest just uploaded into a description or comment that is not saved yet (no
+        # issue, comment, page or draft). Read only; once it is linked, the rules above apply.
+        if (
+            for_read
+            and self.created_by_id == user.id
+            and self.page_id is None
+            and self.entity_type
+            in (self.EntityTypeContext.ISSUE_DESCRIPTION, self.EntityTypeContext.COMMENT_DESCRIPTION)
+            and str((self.attributes or {}).get("type", "")).startswith("image/")
+        ):
+            return True
         # No issue bound: only the project cover is project-level, pages and the rest are not for restricted guests.
         return self.entity_type == self.EntityTypeContext.PROJECT_COVER
