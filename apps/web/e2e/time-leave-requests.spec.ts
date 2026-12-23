@@ -597,10 +597,11 @@ test("a lost answer says to check the list, and the list shows the saved request
   try {
     await openMyLeave(member.page);
     const { held, release } = gate();
+    let savedStatus = 0;
     // the server saves the request, then the answer never arrives
     await member.page.route("**/time/leave-requests/", async (route) => {
       if (route.request().method() !== "POST") return route.continue();
-      await route.fetch();
+      savedStatus = (await route.fetch()).status();
       await held;
       return route.abort();
     });
@@ -616,6 +617,8 @@ test("a lost answer says to check the list, and the list shows the saved request
     await member.page.keyboard.press("Escape");
     await expect(dialog).toBeVisible();
 
+    // a refusal here (429 after many runs in an hour) would otherwise look like a missing row
+    await expect.poll(() => savedStatus).toBe(201);
     release();
     await expect(dialog.getByTestId("leave-request-error")).toHaveText(
       "We could not confirm that this was saved. Check your leave list before you send it again."
