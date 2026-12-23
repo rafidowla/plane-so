@@ -23,6 +23,7 @@ import {
   inputClass,
 } from "./holiday-controls";
 import { HOLIDAYS_KEY, HOLIDAY_CALENDARS_KEY, useHolidayCalendars, useHolidays } from "./holiday-data";
+import { HolidayImport } from "./holiday-import";
 import {
   defaultHolidayDate,
   holidayErrorMessage,
@@ -479,6 +480,8 @@ function HolidayPanel({ workspaceSlug, calendar }: { workspaceSlug: string; cale
           onSubmit={add}
         />
       )}
+      {/* FORK: Push 3 */}
+      {!readOnly && <HolidayImport workspaceSlug={workspaceSlug} calendar={calendar} onImported={setYear} />}
 
       {loadError && !data ? (
         <ErrorLine message={holidayErrorMessage(loadError, "Couldn't load the holidays.")} />
