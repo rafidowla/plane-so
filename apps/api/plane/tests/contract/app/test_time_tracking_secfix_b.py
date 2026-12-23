@@ -14,6 +14,7 @@
 * 10 — the sweep stops the timer of a user who left the project / workspace.
 """
 
+import csv
 import importlib
 import uuid
 from datetime import date
@@ -167,12 +168,13 @@ class TestRateVisibilityInReports:
         for who in ("wsadmin", "pa", "pa_q"):
             r = client_for(s3[who]).get(url)
             assert r.status_code == 200, (who, r.content)
-            lines = r.content.decode().splitlines()
-            rows[who] = [line for line in lines[1:] if line]
-        assert all("75" in line for line in rows["wsadmin"]) and len(rows["wsadmin"]) == 2
+            # Read the rate column itself: a random user name can also contain "75".
+            lines = r.content.decode("utf-8-sig").splitlines()
+            rows[who] = [bool(row["Rate"] or row["Amount"]) for row in csv.DictReader(lines)]
+        assert rows["wsadmin"] == [True, True]
         # pa administers P only: the Q row is present (as "Other projects") without its rate.
-        assert sum("75" in line for line in rows["pa"]) == 1
-        assert sum("75" in line for line in rows["pa_q"]) == 1
+        assert sorted(rows["pa"]) == [False, True]
+        assert sorted(rows["pa_q"]) == [False, True]
 
     def test_v2_json_report_has_no_billing_for_a_member(self, s3):
         self._world(s3)
