@@ -6,3 +6,4 @@
 
 // FORK: PSR-117
 export { ExportViewButton } from "./export-view-button";
+export { ArchivedExportButton, ProfileExportButton, WorkspaceViewExportButton } from "./page-export-buttons";

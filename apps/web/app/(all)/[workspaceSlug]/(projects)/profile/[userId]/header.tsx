@@ -23,6 +23,8 @@ import { ProfileIssuesFilter } from "@/components/profile/profile-issues-filter"
 // hooks
 import { useAppTheme } from "@/hooks/store/use-app-theme";
 import { useUser, useUserPermissions } from "@/hooks/store/user";
+// FORK: PSR-117
+import { ProfileExportButton } from "@/plane-web/view-export";
 
 type TUserProfileHeader = {
   userProjectsData: IUserProfileProjectSegregation | undefined;
@@ -72,7 +74,11 @@ export const UserProfileHeader = observer(function UserProfileHeader(props: TUse
         </Breadcrumbs>
       </Header.LeftItem>
       <Header.RightItem>
-        <div className="hidden md:flex md:items-center">{showProfileIssuesFilter && <ProfileIssuesFilter />}</div>
+        <div className="hidden md:flex md:items-center md:gap-2">
+          {showProfileIssuesFilter && <ProfileIssuesFilter />}
+          {/* FORK: PSR-117 */}
+          {showProfileIssuesFilter && <ProfileExportButton />}
+        </div>
         <div className="flex gap-4 md:hidden">
           <Menu>
             <MenuTrigger

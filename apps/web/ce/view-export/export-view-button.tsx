@@ -14,14 +14,22 @@ import { Menu, MenuContent, MenuItem, MenuTrigger } from "@makeplane/propel/comp
 import { EUserPermissions, EUserPermissionsLevel } from "@plane/constants";
 import { useTranslation } from "@plane/i18n";
 import { setToast } from "@plane/blocks/toast";
+import { EIssueLayoutTypes } from "@plane/types";
 import type { IIssueFilters } from "@plane/types";
 // hooks
+import { useCalendarView } from "@/hooks/store/use-calendar-view";
 import { useProject } from "@/hooks/store/use-project";
 import { useProjectEstimates } from "@/hooks/store/estimates";
 import { useUserPermissions } from "@/hooks/store/user";
 import { useAppRouter } from "@/hooks/use-app-router";
 // local imports
-import { buildExportRequest, canExportLayout, getExportProjectRoles } from "./export-request";
+import {
+  buildExportRequest,
+  canExportLayout,
+  getExportProjectRoles,
+  getScreenLayout,
+  isWorkspaceExportSource,
+} from "./export-request";
 import type { TViewExportProvider, TViewExportSource } from "./export-request";
 import { ViewExportService } from "./view-export.service";
 import { waitForExport } from "./wait-for-export";
@@ -30,7 +38,7 @@ const viewExportService = new ViewExportService();
 
 type Props = {
   source: TViewExportSource;
-  /** The cycle, module or view. Not used for the project list. */
+  /** The cycle, module, view or person. Not used for the project, archive and built-in workspace lists. */
   sourceId?: string;
   /** The filter store of the page's list. */
   issuesFilter: {
@@ -45,17 +53,22 @@ export const ExportViewButton = observer(function ExportViewButton(props: Props)
   const router = useAppRouter();
   const { workspaceSlug: routerWorkspaceSlug, projectId: routerProjectId } = useParams();
   const workspaceSlug = routerWorkspaceSlug?.toString();
-  const projectId = routerProjectId?.toString();
+  const isWorkspaceList = isWorkspaceExportSource(source);
+  const projectId = isWorkspaceList ? undefined : routerProjectId?.toString();
   // store hooks
   const { t } = useTranslation();
   const { getProjectById } = useProject();
   const { areEstimateEnabledByProjectId } = useProjectEstimates();
   const { allowPermissions } = useUserPermissions();
+  const { getStartAndEndDate } = useCalendarView();
   // state
   const [isRequesting, setIsRequesting] = useState(false);
 
-  const layout = issuesFilter.issueFilters?.displayFilters?.layout;
-  if (!workspaceSlug || !projectId || !canExportLayout(layout)) return null;
+  const displayFilters = issuesFilter.issueFilters?.displayFilters;
+  const layout = getScreenLayout(source, displayFilters?.layout);
+  // Nothing to export until the page has loaded its saved filters.
+  if (!workspaceSlug || !issuesFilter.issueFilters || !canExportLayout(source, layout)) return null;
+  if (!isWorkspaceList && !projectId) return null;
 
   // Workspace guests cannot export. The server checks this again.
   const canExport =
@@ -63,7 +76,9 @@ export const ExportViewButton = observer(function ExportViewButton(props: Props)
       [EUserPermissions.ADMIN, EUserPermissions.MEMBER],
       EUserPermissionsLevel.WORKSPACE,
       workspaceSlug
-    ) && allowPermissions(getExportProjectRoles(source), EUserPermissionsLevel.PROJECT, workspaceSlug, projectId);
+    ) &&
+    (isWorkspaceList ||
+      allowPermissions(getExportProjectRoles(source), EUserPermissionsLevel.PROJECT, workspaceSlug, projectId));
   if (!canExport) return null;
 
   const openExports = () => router.push(`/${workspaceSlug}/settings/exports`);
@@ -96,7 +111,7 @@ export const ExportViewButton = observer(function ExportViewButton(props: Props)
   };
 
   const handleExport = async (provider: TViewExportProvider) => {
-    const project = getProjectById(projectId);
+    const project = projectId ? getProjectById(projectId) : undefined;
     setIsRequesting(true);
     try {
       const request = buildExportRequest({
@@ -106,9 +121,18 @@ export const ExportViewButton = observer(function ExportViewButton(props: Props)
         layout,
         displayProperties: issuesFilter.issueFilters?.displayProperties,
         appliedFilters: issuesFilter.appliedFilters,
-        cycleView: !!project?.cycle_view,
-        moduleView: !!project?.module_view,
-        estimateEnabled: !!areEstimateEnabledByProjectId(projectId),
+        // Across projects the server leaves a cell empty where that project has the feature off.
+        cycleView: isWorkspaceList || !!project?.cycle_view,
+        moduleView: isWorkspaceList || !!project?.module_view,
+        estimateEnabled: isWorkspaceList || (!!projectId && !!areEstimateEnabledByProjectId(projectId)),
+        savedOrderBy: displayFilters?.order_by,
+        calendar:
+          layout === EIssueLayoutTypes.CALENDAR
+            ? {
+                ...getStartAndEndDate(displayFilters?.calendar?.layout ?? "month"),
+                showWeekends: !!displayFilters?.calendar?.show_weekends,
+              }
+            : undefined,
       });
       const { id } = await viewExportService.create(workspaceSlug, projectId, request);
       setToast({

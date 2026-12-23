@@ -32,6 +32,8 @@ import { WorkspaceViewQuickActions } from "@/components/workspace/views/quick-ac
 import { useGlobalView } from "@/hooks/store/use-global-view";
 import { useIssues } from "@/hooks/store/use-issues";
 import { useAppRouter } from "@/hooks/use-app-router";
+// FORK: PSR-117
+import { WorkspaceViewExportButton } from "@/plane-web/view-export";
 
 export const GlobalIssuesHeader = observer(function GlobalIssuesHeader() {
   // states
@@ -161,6 +163,10 @@ export const GlobalIssuesHeader = observer(function GlobalIssuesHeader() {
               />
             </FiltersDropdown>
           )}
+          {/* FORK: PSR-117 */}
+          <div className="hidden md:block">
+            <WorkspaceViewExportButton />
+          </div>
           <Button
             variant="primary"
             size="md"

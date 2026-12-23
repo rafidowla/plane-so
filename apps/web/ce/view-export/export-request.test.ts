@@ -9,7 +9,15 @@ import { describe, expect, it } from "vitest";
 import { EUserPermissions } from "@plane/constants";
 import { EIssueLayoutTypes } from "@plane/types";
 import type { IIssueDisplayProperties } from "@plane/types";
-import { buildExportRequest, canExportLayout, getExportColumns, getExportProjectRoles } from "./export-request";
+import {
+  buildExportRequest,
+  canExportLayout,
+  getExportColumns,
+  getExportProjectRoles,
+  getScreenLayout,
+  getWorkspaceViewExport,
+  isWorkspaceExportSource,
+} from "./export-request";
 
 const ALL_ON: IIssueDisplayProperties = {
   assignee: true,
@@ -49,16 +57,59 @@ const TABLE_ORDER = [
   "sub_issue_count",
 ];
 
+const EVERY_LAYOUT = Object.values(EIssueLayoutTypes);
+
 describe("canExportLayout", () => {
-  it("allows the list and the table", () => {
-    expect(canExportLayout(EIssueLayoutTypes.LIST)).toBe(true);
-    expect(canExportLayout(EIssueLayoutTypes.SPREADSHEET)).toBe(true);
+  it("allows every layout of the project, cycle, module and view pages", () => {
+    for (const source of ["project", "cycle", "module", "view"] as const) {
+      for (const layout of EVERY_LAYOUT) expect(canExportLayout(source, layout)).toBe(true);
+    }
   });
 
-  it("does not allow board, calendar, timeline or an unknown layout", () => {
-    for (const layout of [EIssueLayoutTypes.KANBAN, EIssueLayoutTypes.CALENDAR, EIssueLayoutTypes.GANTT, undefined]) {
-      expect(canExportLayout(layout)).toBe(false);
-    }
+  it("allows the list and the board of a profile tab only", () => {
+    expect(EVERY_LAYOUT.filter((layout) => canExportLayout("profile_assigned", layout))).toEqual([
+      EIssueLayoutTypes.LIST,
+      EIssueLayoutTypes.KANBAN,
+    ]);
+  });
+
+  it("does not allow an unknown layout", () => {
+    expect(canExportLayout("project", undefined)).toBe(false);
+  });
+});
+
+describe("getScreenLayout", () => {
+  it("is a table for workspace views and a list for the archive, whatever is saved", () => {
+    expect(getScreenLayout("workspace_all", EIssueLayoutTypes.LIST)).toBe(EIssueLayoutTypes.SPREADSHEET);
+    expect(getScreenLayout("workspace_view", undefined)).toBe(EIssueLayoutTypes.SPREADSHEET);
+    expect(getScreenLayout("archived", EIssueLayoutTypes.GANTT)).toBe(EIssueLayoutTypes.LIST);
+  });
+
+  it("is the saved layout everywhere else", () => {
+    expect(getScreenLayout("cycle", EIssueLayoutTypes.CALENDAR)).toBe(EIssueLayoutTypes.CALENDAR);
+    expect(getScreenLayout("profile_created", EIssueLayoutTypes.KANBAN)).toBe(EIssueLayoutTypes.KANBAN);
+  });
+});
+
+describe("getWorkspaceViewExport", () => {
+  it("names each built-in view", () => {
+    expect(["all-issues", "assigned", "created", "subscribed"].map((id) => getWorkspaceViewExport(id))).toEqual([
+      { source: "workspace_all" },
+      { source: "workspace_assigned" },
+      { source: "workspace_created" },
+      { source: "workspace_subscribed" },
+    ]);
+  });
+
+  it("treats any other id as a saved view", () => {
+    expect(getWorkspaceViewExport("view-1")).toEqual({ source: "workspace_view", sourceId: "view-1" });
+  });
+
+  it("marks the lists that cross projects", () => {
+    expect(isWorkspaceExportSource("workspace_view")).toBe(true);
+    expect(isWorkspaceExportSource("profile_subscribed")).toBe(true);
+    expect(isWorkspaceExportSource("view")).toBe(false);
+    expect(isWorkspaceExportSource("archived")).toBe(false);
   });
 });
 
@@ -139,6 +190,64 @@ describe("buildExportRequest", () => {
     });
   });
 
+  it("sends a source id only where the server needs one", () => {
+    const sourceIdOf = (source: Parameters<typeof buildExportRequest>[0]["source"]) =>
+      buildExportRequest({ ...base, source, sourceId: "id-1", appliedFilters: {} }).source_id;
+    for (const source of ["cycle", "module", "view", "workspace_view", "profile_assigned"] as const) {
+      expect(sourceIdOf(source)).toBe("id-1");
+    }
+    for (const source of ["project", "archived", "workspace_all", "workspace_subscribed"] as const) {
+      expect(sourceIdOf(source)).toBeUndefined();
+    }
+  });
+
+  it("sends the days on screen for the calendar, with the saved sort", () => {
+    const request = buildExportRequest({
+      ...base,
+      source: "project",
+      layout: EIssueLayoutTypes.CALENDAR,
+      appliedFilters: {},
+      savedOrderBy: "-priority",
+      calendar: { startDate: "2027-02-28", endDate: "2027-04-03", showWeekends: false },
+    });
+    expect(request).toMatchObject({
+      layout: "calendar",
+      date_from: "2027-02-28",
+      date_to: "2027-04-03",
+      show_weekends: false,
+      order_by: "-priority",
+    });
+  });
+
+  it("prefers the sort the list itself sends", () => {
+    const request = buildExportRequest({
+      ...base,
+      source: "project",
+      appliedFilters: { order_by: "target_date" },
+      savedOrderBy: "-priority",
+    });
+    expect(request.order_by).toBe("target_date");
+  });
+
+  it("names the timeline and sends no dates", () => {
+    const request = buildExportRequest({
+      ...base,
+      source: "module",
+      sourceId: "module-1",
+      layout: EIssueLayoutTypes.GANTT,
+      appliedFilters: {},
+    });
+    expect(request.layout).toBe("gantt_chart");
+    expect(request).not.toHaveProperty("date_from");
+  });
+
+  it("sends no layout for the list and the board", () => {
+    for (const layout of [EIssueLayoutTypes.LIST, EIssueLayoutTypes.KANBAN]) {
+      const request = buildExportRequest({ ...base, source: "project", layout, appliedFilters: {} });
+      expect(request).not.toHaveProperty("layout");
+    }
+  });
+
   it("reads the sub-work item setting when it arrives as text", () => {
     const request = buildExportRequest({ ...base, source: "project", appliedFilters: { sub_issue: "false" } });
     expect(request.sub_issue).toBe(false);
@@ -146,8 +255,8 @@ describe("buildExportRequest", () => {
 });
 
 describe("getExportProjectRoles", () => {
-  it("does not offer a cycle or module export to a project guest", () => {
-    for (const source of ["cycle", "module"] as const) {
+  it("does not offer a cycle, module or archive export to a project guest", () => {
+    for (const source of ["cycle", "module", "archived"] as const) {
       expect(getExportProjectRoles(source)).toEqual([EUserPermissions.ADMIN, EUserPermissions.MEMBER]);
     }
   });

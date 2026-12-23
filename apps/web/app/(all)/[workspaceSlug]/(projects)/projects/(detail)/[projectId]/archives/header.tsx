@@ -21,6 +21,8 @@ import { usePlatformOS } from "@/hooks/use-platform-os";
 // plane web imports
 import { CommonProjectBreadcrumbs } from "@/components/breadcrumbs/common";
 import { useProjectCrumbProps } from "@/components/breadcrumbs/use-project-crumb-props";
+// FORK: PSR-117
+import { ArchivedExportButton } from "@/plane-web/view-export";
 
 type TProps = {
   activeTab: "issues" | "cycles" | "modules";
@@ -112,6 +114,14 @@ export const ProjectArchivesHeader = observer(function ProjectArchivesHeader(pro
           ) : null}
         </div>
       </Header.LeftItem>
+      {/* FORK: PSR-117 */}
+      {activeTab === "issues" && (
+        <Header.RightItem>
+          <div className="hidden md:block">
+            <ArchivedExportButton />
+          </div>
+        </Header.RightItem>
+      )}
     </Header>
   );
 });

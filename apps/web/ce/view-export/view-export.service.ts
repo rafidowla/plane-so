@@ -15,8 +15,14 @@ export class ViewExportService extends APIService {
     super(API_BASE_URL);
   }
 
-  async create(workspaceSlug: string, projectId: string, data: TViewExportRequest): Promise<{ id: string }> {
-    return this.post(`/api/workspaces/${workspaceSlug}/projects/${projectId}/export-work-items/`, data)
+  /** ``projectId`` is left out for the lists that cross projects. */
+  async create(
+    workspaceSlug: string,
+    projectId: string | undefined,
+    data: TViewExportRequest
+  ): Promise<{ id: string }> {
+    const scope = projectId ? `projects/${projectId}/` : "";
+    return this.post(`/api/workspaces/${workspaceSlug}/${scope}export-work-items/`, data)
       .then((response) => response?.data)
       .catch((error) => {
         throw error?.response?.data;
