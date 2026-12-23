@@ -96,3 +96,29 @@ describe("export row order", () => {
     expect(sorter.issuesSortWithOrderBy(ids, orderBy as TIssueOrderByOptions)).toEqual(expected);
   });
 });
+
+// An archived cycle is not in the page's cycle list, so the page has no name for it. The API test
+// ``TestArchivedCycleName.test_sorts_as_the_screen_does`` expects the same two orders.
+describe("sort by cycle when the page has no name for one", () => {
+  const items = [
+    { id: "none", cycle_id: null, created_at: at(3) },
+    { id: "retired", cycle_id: "archived", created_at: at(2) },
+    { id: "named", cycle_id: "alpha", created_at: at(1) },
+  ];
+  const sorter = new (Sorter as unknown as new (...args: unknown[]) => BaseIssuesStore)(
+    {
+      ...rootIssueStore,
+      issues: { getIssuesByIds: () => items },
+      cycleMap: { alpha: { name: "Alpha" } },
+    },
+    {}
+  );
+
+  it.each([
+    ["issue_cycle__cycle__name", ["retired", "named", "none"]],
+    ["-issue_cycle__cycle__name", ["named", "retired", "none"]],
+  ])("is blank text for %s, and no cycle stays last", (orderBy, expected) => {
+    const ids = items.map((item) => item.id);
+    expect(sorter.issuesSortWithOrderBy(ids, orderBy as TIssueOrderByOptions)).toEqual(expected);
+  });
+});

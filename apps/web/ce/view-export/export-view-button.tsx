@@ -121,7 +121,8 @@ export const ExportViewButton = observer(function ExportViewButton(props: Props)
         layout,
         displayProperties: issuesFilter.issueFilters?.displayProperties,
         appliedFilters: issuesFilter.appliedFilters,
-        // Across projects the server leaves a cell empty where that project has the feature off.
+        // Across projects the column stays. On a profile list the server leaves a cell empty where that project has the
+        // feature off; the All work items lists show it.
         cycleView: isWorkspaceList || !!project?.cycle_view,
         moduleView: isWorkspaceList || !!project?.module_view,
         estimateEnabled: isWorkspaceList || (!!projectId && !!areEstimateEnabledByProjectId(projectId)),
