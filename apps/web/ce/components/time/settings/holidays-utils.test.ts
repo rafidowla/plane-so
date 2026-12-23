@@ -10,6 +10,14 @@ import {
   coercePortion,
   dayOffText,
   dayOffTooltip,
+  emptyLeaveForm,
+  leaveAmountLabel,
+  leaveDates,
+  leaveMinuteOptions,
+  leaveMinutesTotal,
+  leaveTypeLabel,
+  ownLeaveErrorMessage,
+  toLeavePayload,
   defaultHolidayDate,
   defaultOptionLabel,
   describeDaysOff,
@@ -26,6 +34,7 @@ import {
   validateHolidayForm,
   validateLeaveForm,
   yearOptions,
+  type TLeaveForm,
 } from "./holidays-utils";
 import type { TDayOff, THolidayCalendar } from "./types";
 
@@ -33,6 +42,7 @@ const off = (over: Partial<TDayOff> = {}): TDayOff => ({
   date: "2026-10-07",
   kind: "holiday",
   portion: "full",
+  minutes: null,
   label: "Diwali",
   ...over,
 });
@@ -102,7 +112,11 @@ describe("dates and portions", () => {
 });
 
 describe("validateLeaveForm", () => {
-  const ok = { user_id: "u1", start_date: "2026-10-07", end_date: "2026-10-09", portion: "full" as const, note: "" };
+  const ok: TLeaveForm = {
+    ...emptyLeaveForm("2026-10-07"),
+    user_id: "u1",
+    end_date: "2026-10-09",
+  };
 
   it("accepts a valid range", () => {
     expect(validateLeaveForm(ok)).toEqual({});
@@ -116,6 +130,11 @@ describe("validateLeaveForm", () => {
     expect(errors.end_date).toBeTruthy();
   });
 
+  it("refuses years the server does not take", () => {
+    expect(validateLeaveForm({ ...ok, start_date: "1999-12-31" }).start_date).toBeTruthy();
+    expect(validateLeaveForm({ ...ok, end_date: "2101-01-01" }).end_date).toBeTruthy();
+  });
+
   it("refuses an end before the start", () => {
     expect(validateLeaveForm({ ...ok, end_date: "2026-10-01" }).end_date).toBeTruthy();
   });
@@ -124,6 +143,91 @@ describe("validateLeaveForm", () => {
     const errors = validateLeaveForm({ ...ok, portion: "half" });
     expect(errors.portion).toBeTruthy();
     expect(errors.end_date).toBeUndefined();
+  });
+
+  it("does not ask for a person on your own request", () => {
+    expect(validateLeaveForm({ ...ok, user_id: "" }, { requirePerson: false })).toEqual({});
+  });
+
+  it("keeps hours to the first day, in 30-minute steps", () => {
+    expect(validateLeaveForm({ ...ok, portion: "hours", minutes: 90 })).toEqual({});
+    expect(validateLeaveForm({ ...ok, portion: "hours", minutes: 0 }).minutes).toBeTruthy();
+    expect(validateLeaveForm({ ...ok, portion: "hours", minutes: 45 }).minutes).toBeTruthy();
+  });
+});
+
+describe("leave payload and labels", () => {
+  const form: TLeaveForm = { ...emptyLeaveForm("2026-10-07"), end_date: "2026-10-09", note: "  Trip  " };
+
+  it("sends minutes only for hours, and one day for hours", () => {
+    expect(toLeavePayload(form)).toMatchObject({ end_date: "2026-10-09", minutes: null, note: "Trip" });
+    expect(toLeavePayload({ ...form, portion: "hours", minutes: 120 })).toMatchObject({
+      end_date: "2026-10-07",
+      minutes: 120,
+    });
+  });
+
+  it("labels types and amounts", () => {
+    expect(leaveTypeLabel("sick")).toBe("Sick");
+    expect(leaveTypeLabel(null)).toBe("Leave");
+    expect(leaveAmountLabel({ portion: "full" })).toBe("Full day");
+    expect(leaveAmountLabel({ portion: "half" })).toBe("Half day");
+    expect(leaveAmountLabel({ portion: "hours", minutes: 150 })).toBe("2h 30m");
+  });
+
+  it("offers 30-minute steps and keeps a longer saved value", () => {
+    expect(
+      leaveMinuteOptions()
+        .slice(0, 3)
+        .map((o) => o.label)
+    ).toEqual(["30m", "1h", "1h 30m"]);
+    expect(leaveMinuteOptions(14 * 60).at(-1)).toEqual({ value: 840, label: "14h" });
+  });
+});
+
+describe("error wording", () => {
+  it("has a plain sentence for every server code", () => {
+    const codes = [
+      "overlap",
+      "exceeds_day",
+      "no_expected_time",
+      "hours_range",
+      "half_day_range",
+      "invalid_range",
+      "invalid_date",
+      "invalid_minutes",
+      "invalid_portion",
+      "invalid_leave_type",
+      "invalid_note",
+      "invalid_action",
+      "invalid_filter",
+      "not_a_member",
+      "invalid_confirm",
+      "invalid_csv",
+      "invalid_header",
+      "file_too_large",
+      "too_many_rows",
+      "import_has_errors",
+      "duplicate_date",
+      "forbidden",
+      "forbidden_user",
+      "cannot_review_own",
+      "not_found",
+      "week_locked",
+      "already_reviewed",
+      "not_editable",
+      "not_withdrawable",
+      "range_too_long",
+      "rate_limited",
+    ];
+    for (const code of codes) {
+      expect(holidayErrorMessage({ code, error: "server text" }), code).not.toBe("server text");
+    }
+  });
+
+  it("words your own overlap differently", () => {
+    expect(ownLeaveErrorMessage({ code: "overlap" })).toMatch(/^You already/);
+    expect(ownLeaveErrorMessage({ code: "week_locked" })).toMatch(/approved/);
   });
 });
 
@@ -191,6 +295,24 @@ describe("days off display", () => {
     expect(dayOffTooltip(off({ portion: "half" }))).toBe("Diwali (half day)");
   });
 
+  it("words hours of leave", () => {
+    const hours = off({ kind: "leave", portion: "hours", minutes: 120, label: "Leave" });
+    expect(dayOffText(hours)).toBe("Leave, 2h");
+    expect(dayOffTooltip(hours)).toBe("Leave (2h)");
+    const halfAndHours = off({ kind: "leave", portion: "half", minutes: 60, label: "Leave" });
+    expect(dayOffText(halfAndHours)).toBe("½ day + 1h leave");
+    expect(dayOffTooltip(halfAndHours)).toBe("Leave (half day + 1h)");
+    expect(dayOffText(off({ kind: "both", portion: "half", minutes: 60 }))).toBe("½ day holiday + 1h leave");
+  });
+
+  it("counts hours apart from days", () => {
+    const hours = off({ kind: "leave", portion: "hours", minutes: 120 });
+    expect(daysOffTotal([hours])).toBe(0);
+    expect(leaveMinutesTotal([hours, hours, off()])).toBe(240);
+    expect(formatDaysOff([hours])).toBe("2h");
+    expect(formatDaysOff([off(), off({ portion: "half" }), hours])).toBe("1.5 + 2h");
+  });
+
   it("counts half days as 0.5", () => {
     expect(daysOffTotal(undefined)).toBe(0);
     expect(daysOffTotal([off(), off({ portion: "half" })])).toBe(1.5);
@@ -211,6 +333,11 @@ describe("days off display", () => {
     expect(offHint(undefined)).toBeNull();
     expect(offHint(480)).toBe("incl. 8.0 h off");
     expect(offHint(240)).toBe("incl. 4.0 h off");
+  });
+
+  it("adds the year to dates outside the current year", () => {
+    expect(leaveDates("2026-10-07", "2026-10-07", "2026-12-22")).toBe("Oct 7");
+    expect(leaveDates("2027-01-04", "2027-01-05", "2026-12-22")).toBe("Jan 4 – Jan 5, 2027");
   });
 
   it("formats a leave span", () => {

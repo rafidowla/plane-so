@@ -49,10 +49,14 @@ import type {
   THolidayCalendar,
   THolidayCalendarAssignment,
   THolidayCalendarPatch,
+  THolidayImportResult,
   THolidayPayload,
   TLeave,
   TLeaveParams,
   TLeavePayload,
+  TLeaveRequestList,
+  TLeaveRequestParams,
+  TLeaveRequestPayload,
 } from "@/plane-web/components/time/settings/types";
 
 export class TimeTrackingService extends APIService {
@@ -635,6 +639,65 @@ export class TimeTrackingService extends APIService {
 
   async deleteLeave(workspaceSlug: string, leaveId: string): Promise<void> {
     return this.delete(`/api/workspaces/${workspaceSlug}/time/leave/${leaveId}/`)
+      .then((res) => res?.data)
+      .catch((err) => {
+        throw err?.response?.data;
+      });
+  }
+
+  // FORK: Push 3 — leave requests: your own list ("mine") and the admins' review list.
+  async getLeaveRequests(workspaceSlug: string, params: TLeaveRequestParams): Promise<TLeaveRequestList> {
+    return this.get(`/api/workspaces/${workspaceSlug}/time/leave-requests/`, {
+      params: {
+        scope: params.scope,
+        status: params.status?.join(",") || undefined,
+        limit: params.limit,
+        offset: params.offset || undefined,
+      },
+    })
+      .then((res) => res?.data)
+      .catch((err) => {
+        throw err?.response?.data;
+      });
+  }
+
+  async requestLeave(workspaceSlug: string, data: TLeaveRequestPayload): Promise<TLeave> {
+    return this.post(`/api/workspaces/${workspaceSlug}/time/leave-requests/`, data)
+      .then((res) => res?.data)
+      .catch((err) => {
+        // a plain throttle answer has no code; give it one so the form can word it
+        const body = err?.response?.data;
+        throw err?.response?.status === 429 ? { ...body, code: "rate_limited" } : body;
+      });
+  }
+
+  async reviewLeave(
+    workspaceSlug: string,
+    leaveId: string,
+    data: { action: "approve" | "reject"; note: string }
+  ): Promise<TLeave> {
+    return this.post(`/api/workspaces/${workspaceSlug}/time/leave-requests/${leaveId}/review/`, data)
+      .then((res) => res?.data)
+      .catch((err) => {
+        throw err?.response?.data;
+      });
+  }
+
+  async withdrawLeave(workspaceSlug: string, leaveId: string): Promise<TLeave> {
+    return this.post(`/api/workspaces/${workspaceSlug}/time/leave-requests/${leaveId}/withdraw/`, {})
+      .then((res) => res?.data)
+      .catch((err) => {
+        throw err?.response?.data;
+      });
+  }
+
+  /** `confirm: false` previews the file; `confirm: true` adds the holidays (all or nothing). */
+  async importHolidays(
+    workspaceSlug: string,
+    calendarId: string,
+    data: { csv: string; confirm: boolean }
+  ): Promise<THolidayImportResult> {
+    return this.post(`/api/workspaces/${workspaceSlug}/time/holiday-calendars/${calendarId}/import/`, data)
       .then((res) => res?.data)
       .catch((err) => {
         throw err?.response?.data;

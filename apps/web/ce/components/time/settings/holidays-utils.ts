@@ -5,8 +5,17 @@
  */
 // FORK: time-tracking-v2 holidays/leave (PSR-122) — pure helpers for the Holidays & leave settings, the
 // timesheet day markers and the report "days off" column (relative imports only: unit-tested by vitest).
+import { formatLoggedMinutes } from "../../issues/worklog/timer-utils";
 import { dateSpan, formatHours, shortDate } from "../reports/report-utils";
-import type { TDayOff, TDayPortion, THolidayCalendar, THolidayLeaveErrorCode } from "./types";
+import type {
+  TDayOff,
+  TDayPortion,
+  THolidayCalendar,
+  THolidayLeaveErrorCode,
+  TLeavePayload,
+  TLeavePortion,
+  TLeaveType,
+} from "./types";
 
 export const PORTION_OPTIONS: { value: TDayPortion; label: string }[] = [
   { value: "full", label: "Full day" },
@@ -17,6 +26,41 @@ export function portionLabel(portion: TDayPortion): string {
   return portion === "half" ? "Half day" : "Full day";
 }
 
+// ---- Leave: types, amounts and hours (Push 3) ----
+
+export const LEAVE_TYPE_OPTIONS: { value: TLeaveType; label: string }[] = [
+  { value: "vacation", label: "Vacation" },
+  { value: "sick", label: "Sick" },
+  { value: "personal", label: "Personal" },
+  { value: "other", label: "Other" },
+];
+
+export function leaveTypeLabel(type: TLeaveType | null | undefined): string {
+  return LEAVE_TYPE_OPTIONS.find((o) => o.value === type)?.label ?? "Leave";
+}
+
+export const LEAVE_LENGTH_OPTIONS: { value: TLeavePortion; label: string }[] = [
+  ...PORTION_OPTIONS,
+  { value: "hours", label: "Hours" },
+];
+
+/** "Full day", "Half day" or "2h 30m". */
+export function leaveAmountLabel(leave: { portion: TLeavePortion; minutes?: number | null }): string {
+  if (leave.portion === "hours") return formatLoggedMinutes(leave.minutes ?? 0);
+  return portionLabel(leave.portion);
+}
+
+export const LEAVE_STEP_MINUTES = 30;
+const LEAVE_MAX_CHOICE_MINUTES = 12 * 60;
+
+/** Hour choices in 30-minute steps. A longer saved value stays in the list so editing keeps it. */
+export function leaveMinuteOptions(current?: number | null): { value: number; label: string }[] {
+  const values: number[] = [];
+  for (let m = LEAVE_STEP_MINUTES; m <= LEAVE_MAX_CHOICE_MINUTES; m += LEAVE_STEP_MINUTES) values.push(m);
+  if (current && !values.includes(current)) values.push(current);
+  return values.map((value) => ({ value, label: formatLoggedMinutes(value) }));
+}
+
 /** Friendly wording for the codes the holiday/leave endpoints answer with; anything else falls back to the server text. */
 const ERROR_MESSAGES: Record<THolidayLeaveErrorCode, string> = {
   duplicate_name: "A holiday list with that name already exists.",
@@ -24,9 +68,34 @@ const ERROR_MESSAGES: Record<THolidayLeaveErrorCode, string> = {
   default_calendar:
     "The default holiday list can't be deleted while other lists exist. Make another list the default first.",
   duplicate_date: "That list already has a holiday on this date.",
+  exceeds_day: "That is more leave than the work time on that day.",
+  no_expected_time: "No work time is expected on that day.",
+  hours_range: "Leave in hours must be on one day.",
+  invalid_date: "Pick a real date between 2000 and 2100.",
+  range_too_long: "One entry can cover 366 days at most. Pick a shorter range.",
+  rate_limited: "You sent too many leave requests. Wait a while and try again.",
+  invalid_minutes: "Choose the hours in steps of 30 minutes.",
+  invalid_portion: "Choose full day, half day or hours.",
+  invalid_leave_type: "Choose a type of leave.",
+  invalid_note: "The note is too long. Use 500 characters or less.",
+  invalid_action: "Choose approve or reject.",
+  invalid_filter: "That list filter did not work. Reload the page.",
+  forbidden_user: "You can only do this for your own leave.",
+  cannot_review_own: "Another workspace admin must review your leave.",
+  not_found: "That item no longer exists. Reload the page.",
+  week_locked: "The timesheet for that week is already approved, so this leave cannot change.",
+  already_reviewed: "Someone already reviewed this leave.",
+  not_editable: "Only approved leave can be changed here.",
+  not_withdrawable: "You can no longer withdraw this leave.",
+  invalid_confirm: "The import did not start. Choose the file again.",
+  invalid_csv: "This is not a readable CSV file.",
+  invalid_header: "The first line must be date,name or date,name,portion.",
+  file_too_large: "The file is too large. The limit is 256 KB.",
+  too_many_rows: "The file has too many rows. The limit is 500.",
+  import_has_errors: "The file has errors. Fix them and choose the file again.",
   invalid_range: "The end date can't be before the start date.",
   half_day_range: "A half day can only cover a single day. Use a full day for a longer stretch.",
-  overlap: "This person already has leave on some of these days. Edit or remove the existing leave first.",
+  overlap: "This person already has leave or a leave request on some of these days.",
   not_a_member: "That person isn't an active member of this workspace.",
   forbidden: "Only workspace admins can change holidays and leave.",
 };
@@ -51,6 +120,18 @@ export function holidayErrorMessage(err: unknown, fallback = "Couldn't save.", p
   return fallback;
 }
 
+/** The same codes, worded for someone acting on their own leave. */
+const OWN_LEAVE_MESSAGES: Partial<Record<THolidayLeaveErrorCode, string>> = {
+  overlap: "You already have leave or a request on some of these days.",
+  forbidden: "Your role cannot request leave.",
+  not_a_member: "You are no longer an active member of this workspace.",
+};
+
+export function ownLeaveErrorMessage(err: unknown, fallback = "Couldn't save."): string {
+  const code = typeof err === "object" && err !== null ? (err as TErrorBody).code : undefined;
+  return (code && OWN_LEAVE_MESSAGES[code as THolidayLeaveErrorCode]) || holidayErrorMessage(err, fallback);
+}
+
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** True for a real calendar date written as YYYY-MM-DD. */
@@ -60,31 +141,79 @@ export function isIsoDate(text: string): boolean {
   return !Number.isNaN(t) && new Date(t).toISOString().slice(0, 10) === text;
 }
 
+/** The server takes leave dates from 2000 to 2100 only. */
+function isLeaveYear(date: string): boolean {
+  const year = yearOfDate(date);
+  return year >= 2000 && year <= 2100;
+}
+
 /** A half day only makes sense for a single day (the server refuses `half_day_range`). */
 export function halfDayAllowed(start: string, end: string): boolean {
   return Boolean(start) && start === end;
 }
 
-/** Keep the chosen portion valid for the dates: a multi-day range can only be a full day. */
-export function coercePortion(portion: TDayPortion, start: string, end: string): TDayPortion {
+/** Keep the chosen portion valid for the dates: over several days a half day becomes a full day. */
+export function coercePortion(portion: TLeavePortion, start: string, end: string): TLeavePortion {
   return portion === "half" && !halfDayAllowed(start, end) ? "full" : portion;
 }
 
-export type TLeaveForm = { user_id: string; start_date: string; end_date: string; portion: TDayPortion; note: string };
-export type TLeaveFormErrors = Partial<Record<"user_id" | "start_date" | "end_date" | "portion", string>>;
+export type TLeaveForm = {
+  user_id: string;
+  start_date: string;
+  end_date: string;
+  portion: TLeavePortion;
+  /** used when `portion` is "hours" */
+  minutes: number;
+  leave_type: TLeaveType;
+  note: string;
+};
+export type TLeaveFormErrors = Partial<Record<"user_id" | "start_date" | "end_date" | "portion" | "minutes", string>>;
 
-export function validateLeaveForm(form: TLeaveForm): TLeaveFormErrors {
+export function emptyLeaveForm(today: string): TLeaveForm {
+  return {
+    user_id: "",
+    start_date: today,
+    end_date: today,
+    portion: "full",
+    minutes: 60,
+    leave_type: "vacation",
+    note: "",
+  };
+}
+
+/** The dates to send: hours are always for one day, the first one. */
+const leaveEndDate = (form: TLeaveForm): string => (form.portion === "hours" ? form.start_date : form.end_date);
+
+export function validateLeaveForm(form: TLeaveForm, { requirePerson = true } = {}): TLeaveFormErrors {
   const errors: TLeaveFormErrors = {};
-  if (!form.user_id) errors.user_id = "Pick a person.";
+  const end = leaveEndDate(form);
+  if (requirePerson && !form.user_id) errors.user_id = "Pick a person.";
   if (!isIsoDate(form.start_date)) errors.start_date = "Pick a start date.";
-  if (!isIsoDate(form.end_date)) errors.end_date = "Pick an end date.";
+  else if (!isLeaveYear(form.start_date)) errors.start_date = "Pick a date between 2000 and 2100.";
+  if (!isIsoDate(end)) errors.end_date = "Pick an end date.";
+  else if (!isLeaveYear(end)) errors.end_date = "Pick a date between 2000 and 2100.";
   if (!errors.start_date && !errors.end_date) {
-    if (form.end_date < form.start_date) errors.end_date = "The end date can't be before the start date.";
-    else if (form.portion === "half" && !halfDayAllowed(form.start_date, form.end_date)) {
+    if (end < form.start_date) errors.end_date = "The end date can't be before the start date.";
+    else if (form.portion === "half" && !halfDayAllowed(form.start_date, end)) {
       errors.portion = "A half day can only cover a single day.";
     }
   }
+  if (form.portion === "hours" && !(form.minutes > 0 && form.minutes % LEAVE_STEP_MINUTES === 0)) {
+    errors.minutes = "Choose the hours in steps of 30 minutes.";
+  }
   return errors;
+}
+
+export function toLeavePayload(form: TLeaveForm): TLeavePayload {
+  return {
+    user_id: form.user_id,
+    start_date: form.start_date,
+    end_date: leaveEndDate(form),
+    portion: form.portion,
+    minutes: form.portion === "hours" ? form.minutes : null,
+    leave_type: form.leave_type,
+    note: form.note.trim(),
+  };
 }
 
 export type THolidayForm = { date: string; name: string; portion: TDayPortion };
@@ -139,33 +268,47 @@ export function calendarSelectValue(calendarId: string | null, calendars: THolid
 
 // ---- Days off (timesheet markers, report column) ----
 
-/** Short marker for a day header: "Holiday", "Leave", "½ day off"... */
+/** Short marker for a day header: "Holiday", "Leave", "Leave, 2h", "½ day off"... */
 export function dayOffText(off: TDayOff): string {
+  if (off.portion === "hours") return `Leave, ${formatLoggedMinutes(off.minutes ?? 0)}`;
   if (off.portion === "half") {
-    if (off.kind === "holiday") return "½ day holiday";
-    if (off.kind === "leave") return "½ day leave";
-    return "½ day off";
+    // half a day off plus some hours of leave
+    const extra = off.minutes ? ` + ${formatLoggedMinutes(off.minutes)}` : "";
+    if (off.kind === "holiday") return `½ day holiday${extra}`;
+    if (off.kind === "leave") return `½ day${extra} leave`;
+    return extra ? `½ day holiday${extra} leave` : "½ day off";
   }
   if (off.kind === "holiday") return "Holiday";
   if (off.kind === "leave") return "Leave";
   return "Holiday + leave";
 }
 
-/** Hover text for the marker: the label the server built, plus the portion. */
+/** Hover text for the marker: the label the server built, plus the amount. */
 export function dayOffTooltip(off: TDayOff): string {
-  return `${off.label} (${off.portion === "half" ? "half day" : "full day"})`;
+  if (off.portion === "full") return `${off.label} (full day)`;
+  const hours = off.minutes ? formatLoggedMinutes(off.minutes) : "";
+  if (off.portion === "hours") return `${off.label} (${hours || "hours"})`;
+  return `${off.label} (half day${hours ? ` + ${hours}` : ""})`;
 }
 
-/** Days off as a number: a full day is 1, a half day 0.5. */
+/** Whole and half days off: a full day is 1, a half day 0.5. Hours of leave are counted apart. */
 export function daysOffTotal(daysOff: TDayOff[] | undefined): number {
-  return (daysOff ?? []).reduce((sum, d) => sum + (d.portion === "half" ? 0.5 : 1), 0);
+  return (daysOff ?? []).reduce((sum, d) => sum + (d.portion === "half" ? 0.5 : d.portion === "full" ? 1 : 0), 0);
 }
 
-/** "–" when none, otherwise "2" or "1.5". */
+/** Minutes of hourly leave, on days that are not already a full day off. */
+export function leaveMinutesTotal(daysOff: TDayOff[] | undefined): number {
+  return (daysOff ?? []).reduce((sum, d) => sum + (d.portion === "full" ? 0 : (d.minutes ?? 0)), 0);
+}
+
+/** "–" when none, otherwise "2", "1.5", "2h" or "1.5 + 2h". */
 export function formatDaysOff(daysOff: TDayOff[] | undefined): string {
   const total = daysOffTotal(daysOff);
-  if (total === 0) return "–";
-  return Number.isInteger(total) ? String(total) : total.toFixed(1);
+  const minutes = leaveMinutesTotal(daysOff);
+  const parts: string[] = [];
+  if (total > 0) parts.push(Number.isInteger(total) ? String(total) : total.toFixed(1));
+  if (minutes > 0) parts.push(formatLoggedMinutes(minutes));
+  return parts.join(" + ") || "–";
 }
 
 /** One line per day for a tooltip: "Oct 7: Diwali (half day)". */
@@ -181,6 +324,13 @@ export function offHint(offMinutes: number | null | undefined): string | null {
 /** "Oct 7 – Oct 9", or "Oct 7" for one day. */
 export function leaveSpan(start: string, end: string): string {
   return dateSpan(start, end);
+}
+
+/** "Oct 7", or "Oct 7 – Oct 9, 2027" when the dates are not in the current year. */
+export function leaveDates(start: string, end: string, today: string = todayIso()): string {
+  const span = dateSpan(start, end);
+  const year = end.slice(0, 4);
+  return year === today.slice(0, 4) ? span : `${span}, ${year}`;
 }
 
 /** The browser's local date as YYYY-MM-DD, for defaults in date boxes (the server stays the authority). */

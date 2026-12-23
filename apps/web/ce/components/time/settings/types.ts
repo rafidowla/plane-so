@@ -8,11 +8,20 @@
 
 export type TDayPortion = "full" | "half";
 
-/** A working day that is (partly) off. `portion` is the combined result; `label` is ready to show. */
+/** FORK: PSR Push 3 — leave can also be a number of hours. Holidays stay full or half. */
+export type TLeavePortion = TDayPortion | "hours";
+export type TLeaveType = "vacation" | "sick" | "personal" | "other";
+export type TLeaveStatus = "pending" | "approved" | "rejected" | "withdrawn";
+
+/**
+ * A working day that is (partly) off. `portion` is the combined result ("hours": only hours of leave);
+ * `minutes` are the leave hours on that day, if any; `label` is ready to show.
+ */
 export type TDayOff = {
   date: string;
   kind: "holiday" | "leave" | "both";
-  portion: TDayPortion;
+  portion: TLeavePortion;
+  minutes: number | null;
   label: string;
 };
 
@@ -40,18 +49,52 @@ export type TLeave = {
   display_name: string;
   start_date: string;
   end_date: string;
-  portion: TDayPortion;
+  portion: TLeavePortion;
+  /** only for `portion: "hours"` */
+  minutes: number | null;
+  /** empty for people who may not see it */
+  leave_type: TLeaveType | null;
   note: string;
+  status: TLeaveStatus;
+  requested_by: string | null;
+  reviewed_by: string | null;
+  reviewed_by_name: string | null;
+  reviewed_at: string | null;
+  review_note: string;
   created_by: string;
   created_at: string;
+  can_review: boolean;
+  can_withdraw: boolean;
 };
 
 export type TLeavePayload = {
   user_id: string;
   start_date: string;
   end_date: string;
-  portion: TDayPortion;
+  portion: TLeavePortion;
+  minutes: number | null;
+  leave_type: TLeaveType;
   note: string;
+};
+
+/** A request is always for the signed-in person, so it carries no user id. */
+export type TLeaveRequestPayload = Omit<TLeavePayload, "user_id">;
+
+export type TLeaveRequestList = { count: number; pending_count: number; results: TLeave[] };
+
+export type TLeaveRequestParams = {
+  scope: "mine" | "review";
+  status?: TLeaveStatus[];
+  limit?: number;
+  offset?: number;
+};
+
+export type THolidayImportRow = { row: number; date: string; name: string; portion: TDayPortion };
+export type THolidayImportError = { row: number; code: string; message: string };
+export type THolidayImportResult = {
+  to_add: THolidayImportRow[];
+  skipped: THolidayImportRow[];
+  errors: THolidayImportError[];
 };
 
 export type TLeaveParams = { user_id?: string; from?: string; to?: string };
@@ -68,4 +111,29 @@ export type THolidayLeaveErrorCode =
   | "half_day_range"
   | "overlap"
   | "not_a_member"
-  | "forbidden";
+  | "forbidden"
+  | "exceeds_day"
+  | "no_expected_time"
+  | "hours_range"
+  | "invalid_date"
+  | "invalid_minutes"
+  | "invalid_portion"
+  | "invalid_leave_type"
+  | "invalid_note"
+  | "invalid_action"
+  | "invalid_filter"
+  | "forbidden_user"
+  | "cannot_review_own"
+  | "not_found"
+  | "week_locked"
+  | "already_reviewed"
+  | "not_editable"
+  | "not_withdrawable"
+  | "invalid_confirm"
+  | "invalid_csv"
+  | "invalid_header"
+  | "file_too_large"
+  | "too_many_rows"
+  | "import_has_errors"
+  | "range_too_long"
+  | "rate_limited";
