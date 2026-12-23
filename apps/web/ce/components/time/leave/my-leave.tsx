@@ -63,11 +63,20 @@ function MyLeaveRow({ workspaceSlug, leave }: { workspaceSlug: string; leave: TL
         </p>
         <StatusBadge status={leave.status} />
       </div>
-      {leave.note && <p className="text-xs break-words text-tertiary">Your note: {leave.note}</p>}
+      {leave.note && (
+        <p className="text-xs break-words text-tertiary">
+          {leave.created_by === leave.user_id ? "Your note:" : "Note:"} {leave.note}
+        </p>
+      )}
       {leave.review_note && (
         <p className="text-xs break-words text-secondary" data-testid="my-leave-review-note">
           {leave.reviewed_by_name ? `Note from ${leave.reviewed_by_name}: ` : "Reviewer's note: "}
           {leave.review_note}
+        </p>
+      )}
+      {leave.withdraw_locked && (
+        <p className="text-xs text-secondary" data-testid="my-leave-withdraw-locked">
+          You cannot withdraw this leave because the timesheet for that week is approved.
         </p>
       )}
       {leave.can_withdraw &&

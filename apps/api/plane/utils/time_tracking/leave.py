@@ -195,11 +195,10 @@ def serialize(leaves, workspace_id, viewer_id):
     for leave in leaves:
         own = leave.user_id == viewer_id
         pending = leave.status == LeaveStatus.PENDING
-        withdrawable = pending or (
-            leave.status == LeaveStatus.APPROVED
-            and leave.start_date > today
-            and not in_weeks(weeks, leave.start_date, leave.end_date)
-        )
+        upcoming = leave.status == LeaveStatus.APPROVED and leave.start_date > today
+        locked = upcoming and in_weeks(weeks, leave.start_date, leave.end_date)
+        withdrawable = pending or (upcoming and not locked)
+        row_extra = {"withdraw_locked": locked} if own else {}
         result.append(
             {
                 "id": str(leave.id),
@@ -221,6 +220,7 @@ def serialize(leaves, workspace_id, viewer_id):
                 "created_at": leave.created_at,
                 "can_review": pending and is_admin and not own,
                 "can_withdraw": own and withdrawable,
+                **row_extra,
             }
         )
     return result

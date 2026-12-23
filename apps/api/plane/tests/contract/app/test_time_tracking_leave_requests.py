@@ -518,7 +518,26 @@ class TestLockedWeek:
         with freeze_time(BEFORE_LEAVE):
             mine = call(m, "get", s2, "time/leave-requests/", None, 200).data["results"]
             assert mine[0]["can_withdraw"] is False
+            assert mine[0]["withdraw_locked"] is True
             assert code(withdraw(m, s2, leave["id"], expect=409)) == "week_locked"
+
+    def test_withdraw_locked_only_for_own_upcoming_approved_leave(self, s2):
+        m = make_user(s2["workspace"], 15, "M")
+        add_leave(s2, m, OCT[5])
+        add_leave(s2, m, OCT[12])
+        ask(m, s2, OCT[6])  # still pending
+        weekly_approval(s2)
+        timesheet(s2, m)
+        with freeze_time(BEFORE_LEAVE):
+            mine = call(m, "get", s2, "time/leave-requests/", None, 200).data["results"]
+            locked = {str(r["start_date"]): r["withdraw_locked"] for r in mine}
+            assert locked == {str(OCT[5]): True, str(OCT[6]): False, str(OCT[12]): False}
+            others = call(s2["user"], "get", s2, "time/leave/", None, 200).data
+            assert others and all("withdraw_locked" not in r for r in others)
+        # once it has started there is nothing to explain
+        with freeze_time(utc(2026, 10, 9, 6, 0)):
+            mine = call(m, "get", s2, "time/leave-requests/", None, 200).data["results"]
+            assert not any(r["withdraw_locked"] for r in mine)
 
     def test_no_lock_when_weekly_approval_is_off_or_not_approved(self, s2):
         m = make_user(s2["workspace"], 15, "M")

@@ -65,6 +65,8 @@ export type TLeave = {
   created_at: string;
   can_review: boolean;
   can_withdraw: boolean;
+  /** own leave only: it has not started, but its week's timesheet is approved, so it cannot be withdrawn */
+  withdraw_locked?: boolean;
 };
 
 export type TLeavePayload = {
