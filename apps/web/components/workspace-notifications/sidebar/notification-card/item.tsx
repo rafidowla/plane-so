@@ -17,6 +17,9 @@ import { useWorkspaceNotifications } from "@/hooks/store/notifications";
 import { useNotification } from "@/hooks/store/notifications/use-notification";
 import { useIssueDetail } from "@/hooks/store/use-issue-detail";
 import { useWorkspace } from "@/hooks/store/use-workspace";
+// FORK: Push 3 — leave rows have no work item and render on their own
+import { LeaveNotificationItem } from "@/plane-web/components/time/leave/notification-item";
+import { leaveNotificationKind } from "@/plane-web/components/time/leave/notification-utils";
 // local imports
 import { NotificationContent } from "./content";
 import { NotificationOption } from "./options";
@@ -44,7 +47,7 @@ export const NotificationItem = observer(function NotificationItem(props: TNotif
   const isUnread = notification.read_at === null;
   const workspace = getWorkspaceBySlug(workspaceSlug);
 
-  const notificationField = notification?.data?.issue_activity.field || undefined;
+  const notificationField = notification?.data?.issue_activity?.field || undefined; // FORK: may be absent
   const notificationTriggeredBy = notification.triggered_by_details || undefined;
 
   // FORK: time-tracking-v2 S3b — a time request notification opens the tab where it can be acted on:
@@ -87,6 +90,11 @@ export const NotificationItem = observer(function NotificationItem(props: TNotif
       }
     }
   };
+
+  // FORK: Push 3 — before the work item checks below, which a leave row can never pass
+  const leaveKind = leaveNotificationKind(notification?.sender);
+  if (leaveKind)
+    return <LeaveNotificationItem workspaceSlug={workspaceSlug} notificationId={notificationId} kind={leaveKind} />;
 
   if (!workspaceSlug || !notificationId || !notification?.id || !notificationField || !workspace?.id || !projectId)
     return <></>;
