@@ -5,14 +5,14 @@
  */
 // FORK: Push 3 — add many holidays to one list from a CSV file: choose, preview, then confirm. The server
 // reads the file; nothing is saved until the preview has no errors and the person confirms.
-import { useRef, useState } from "react";
+import { useState } from "react";
 import { mutate } from "swr";
 import { Button } from "@makeplane/propel/components/button";
 import { setToast } from "@plane/blocks/toast";
 import { timeTrackingService } from "@/plane-web/services/time-tracking.service";
 import { refreshLeaveData } from "../leave/leave-keys";
 import { ErrorLine, TD_CLASS, TH_CLASS } from "./holiday-controls";
-import { holidayErrorMessage, portionLabel } from "./holidays-utils";
+import { decodeCsv, holidayErrorMessage, portionLabel } from "./holidays-utils";
 import type { THolidayCalendar, THolidayImportError, THolidayImportResult } from "./types";
 
 const MAX_BYTES = 256 * 1024;
@@ -23,8 +23,8 @@ const holidayCount = (n: number) => (n === 1 ? "1 holiday" : `${n} holidays`);
 type Props = { workspaceSlug: string; calendar: THolidayCalendar; onImported: (year: number) => void };
 
 export function HolidayImport({ workspaceSlug, calendar, onImported }: Props) {
-  const inputRef = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
+  const [fileName, setFileName] = useState("");
   const [csv, setCsv] = useState("");
   const [preview, setPreview] = useState<THolidayImportResult | null>(null);
   const [rowErrors, setRowErrors] = useState<THolidayImportError[]>([]);
@@ -32,11 +32,11 @@ export function HolidayImport({ workspaceSlug, calendar, onImported }: Props) {
   const [busy, setBusy] = useState(false);
 
   const reset = () => {
+    setFileName("");
     setCsv("");
     setPreview(null);
     setRowErrors([]);
     setError(null);
-    if (inputRef.current) inputRef.current.value = "";
   };
 
   const fail = (err: unknown) => {
@@ -47,16 +47,20 @@ export function HolidayImport({ workspaceSlug, calendar, onImported }: Props) {
     setError({ code: body?.code, message: holidayErrorMessage(err, "Couldn't import the file.", preferServer) });
   };
 
-  const choose = async (file: File | undefined) => {
-    setPreview(null);
-    setRowErrors([]);
-    setError(null);
-    setCsv("");
-    if (!file) return;
+  const refreshHolidays = () =>
+    mutate((k) => Array.isArray(k) && k[0] === "time-holidays" && k[2] === calendar.id).catch(() => undefined);
+
+  const choose = async (file: File) => {
+    reset();
+    setFileName(file.name);
     if (file.size > MAX_BYTES) return fail({ code: "file_too_large" });
     setBusy(true);
     try {
-      const text = await file.text();
+      const text = decodeCsv(await file.arrayBuffer());
+      if (text === null) {
+        setError({ code: "invalid_encoding", message: "Save the file as CSV UTF-8, then choose it again." });
+        return;
+      }
       const result = await timeTrackingService.importHolidays(workspaceSlug, calendar.id, {
         csv: text,
         confirm: false,
@@ -76,16 +80,15 @@ export function HolidayImport({ workspaceSlug, calendar, onImported }: Props) {
     setError(null);
     try {
       const result = await timeTrackingService.importHolidays(workspaceSlug, calendar.id, { csv, confirm: true });
-      await Promise.all([
-        mutate((k) => Array.isArray(k) && k[0] === "time-holidays" && k[2] === calendar.id),
-        refreshLeaveData(workspaceSlug),
-      ]);
+      await Promise.all([refreshHolidays(), refreshLeaveData(workspaceSlug)]);
       if (result.to_add[0]) onImported(Number(result.to_add[0].date.slice(0, 4)));
       setToast({ type: "success", title: `Added ${holidayCount(result.to_add.length)}`, message: calendar.name });
       reset();
       setOpen(false);
     } catch (err) {
       fail(err);
+      // the answer may have been lost after the server saved the rows
+      void refreshHolidays();
     } finally {
       setBusy(false);
     }
@@ -106,7 +109,9 @@ export function HolidayImport({ workspaceSlug, calendar, onImported }: Props) {
     );
   }
 
-  const canConfirm = Boolean(preview) && rowErrors.length === 0 && (preview?.to_add.length ?? 0) > 0 && !error;
+  // An error with a code is the server refusing this file: choose it again. Without one (network or server
+  // fault) the same preview can be sent again.
+  const canConfirm = Boolean(preview) && rowErrors.length === 0 && (preview?.to_add.length ?? 0) > 0 && !error?.code;
 
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-subtle bg-surface-1 p-3" data-testid="holiday-import">
@@ -127,15 +132,24 @@ export function HolidayImport({ workspaceSlug, calendar, onImported }: Props) {
       <label className="flex flex-col gap-1">
         <span className="text-xs font-medium text-secondary">CSV file (up to 500 rows)</span>
         <input
-          ref={inputRef}
           type="file"
           accept=".csv,text/csv"
           data-testid="holiday-import-file"
           disabled={busy}
-          onChange={(e) => void choose(e.target.files?.[0])}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            // empty the box, so choosing the same file name again (after fixing it) counts as a change
+            e.target.value = "";
+            if (file) void choose(file);
+          }}
           className="text-sm file:text-sm max-w-full text-secondary file:mr-2 file:cursor-pointer file:rounded-md file:border file:border-subtle file:bg-layer-2 file:px-3 file:py-1 file:text-primary"
         />
       </label>
+      {fileName && (
+        <p className="text-xs break-all text-secondary" data-testid="holiday-import-file-name">
+          Chosen file: {fileName}
+        </p>
+      )}
 
       {busy && !preview && (
         <p className="text-xs text-tertiary" role="status">
@@ -214,6 +228,7 @@ export function HolidayImport({ workspaceSlug, calendar, onImported }: Props) {
           stretch="auto"
           label="Cancel"
           data-testid="holiday-import-cancel"
+          disabled={busy}
           onClick={() => {
             reset();
             setOpen(false);
