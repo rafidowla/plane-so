@@ -13,6 +13,8 @@ import {
   coercePortion,
   halfDayAllowed,
   leaveMinuteOptions,
+  withFirstDay,
+  withLastDay,
   type TLeaveForm,
   type TLeaveFormErrors,
 } from "../settings/holidays-utils";
@@ -44,15 +46,10 @@ export function LeaveFields({ form, onChange, errors, testId, layout }: Props) {
       control
     );
 
-  const setStart = (start: string) => {
-    // hours are one day; otherwise keep a single day by default and move the last day along
-    const end = !hours && form.end_date && form.end_date >= start ? form.end_date : start;
-    onChange({ ...form, start_date: start, end_date: end, portion: coercePortion(form.portion, start, end) });
-  };
-
   const setPortion = (portion: TLeavePortion) => {
     const end = portion === "hours" || form.end_date < form.start_date ? form.start_date : form.end_date;
-    onChange({ ...form, end_date: end, portion: coercePortion(portion, form.start_date, end) });
+    const chosen = portion === "hours" ? "" : form.chosen_end;
+    onChange({ ...form, end_date: end, chosen_end: chosen, portion: coercePortion(portion, form.start_date, end) });
   };
 
   return (
@@ -96,7 +93,7 @@ export function LeaveFields({ form, onChange, errors, testId, layout }: Props) {
           aria-label={hours ? "Date" : "First day"}
           data-testid={`${testId}-start`}
           value={form.start_date}
-          onChange={(e) => setStart(e.target.value)}
+          onChange={(e) => onChange(withFirstDay(form, e.target.value))}
           className={fieldClass(errors.start_date)}
         />
       )}
@@ -128,10 +125,7 @@ export function LeaveFields({ form, onChange, errors, testId, layout }: Props) {
               data-testid={`${testId}-end`}
               value={form.end_date}
               min={form.start_date || undefined}
-              onChange={(e) => {
-                const end = e.target.value;
-                onChange({ ...form, end_date: end, portion: coercePortion(form.portion, form.start_date, end) });
-              }}
+              onChange={(e) => onChange(withLastDay(form, e.target.value))}
               className={fieldClass(errors.end_date)}
             />
           )}

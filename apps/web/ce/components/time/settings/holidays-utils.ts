@@ -84,7 +84,7 @@ const ERROR_MESSAGES: Record<THolidayLeaveErrorCode, string> = {
   cannot_review_own: "Another workspace admin must review your leave.",
   not_found: "That item no longer exists. Reload the page.",
   week_locked: "The timesheet for that week is already approved, so this leave cannot change.",
-  already_reviewed: "Someone already reviewed this leave.",
+  already_reviewed: "This request is no longer waiting for review.",
   not_editable: "Only approved leave can be changed here.",
   not_withdrawable: "You can no longer withdraw this leave.",
   invalid_confirm: "The import did not start. Choose the file again.",
@@ -93,7 +93,7 @@ const ERROR_MESSAGES: Record<THolidayLeaveErrorCode, string> = {
   file_too_large: "The file is too large. The limit is 256 KB.",
   too_many_rows: "The file has too many rows. The limit is 500.",
   import_has_errors: "The file has errors. Fix them and choose the file again.",
-  invalid_range: "The end date can't be before the start date.",
+  invalid_range: "Last day can't be before First day.",
   half_day_range: "A half day can only cover a single day. Use a full day for a longer stretch.",
   overlap: "This person already has leave or a leave request on some of these days.",
   not_a_member: "That person isn't an active member of this workspace.",
@@ -102,20 +102,30 @@ const ERROR_MESSAGES: Record<THolidayLeaveErrorCode, string> = {
 
 type TErrorBody = { code?: string; error?: string; detail?: string; message?: string };
 
+/** A gateway or proxy error page, not a sentence for people. */
+const looksLikeHtml = (text: string) => /<(!|\/?[a-z][^<>]*>)/i.test(text);
+
+const sentence = (value: unknown): string | undefined =>
+  typeof value === "string" && value && !looksLikeHtml(value) ? value : undefined;
+
+/** False when a request got no answer from the server (network lost, gateway page), so it may have worked. */
+export function hasServerAnswer(err: unknown): boolean {
+  return typeof err === "object" && err !== null;
+}
+
 /** One readable sentence from an error body `{ error, code }` (DRF `{field: [msg]}` and plain strings also work). */
 export function holidayErrorMessage(err: unknown, fallback = "Couldn't save.", preferServer = false): string {
-  if (typeof err === "string") return err || fallback;
+  if (typeof err === "string") return sentence(err) ?? fallback;
   if (typeof err !== "object" || err === null) return fallback;
   const body = err as TErrorBody;
-  const serverText = [body.error, body.message].find((t) => typeof t === "string" && t);
+  const serverText = sentence(body.error) ?? sentence(body.message);
   if (preferServer && serverText) return serverText;
   if (body.code && body.code in ERROR_MESSAGES) return ERROR_MESSAGES[body.code as THolidayLeaveErrorCode];
-  for (const text of [body.error, body.message, body.detail]) {
-    if (typeof text === "string" && text) return text;
-  }
+  const text = serverText ?? sentence(body.detail);
+  if (text) return text;
   for (const value of Object.values(err as Record<string, unknown>)) {
-    if (typeof value === "string" && value) return value;
-    if (Array.isArray(value) && typeof value[0] === "string") return value[0];
+    const found = sentence(Array.isArray(value) ? value[0] : value);
+    if (found) return found;
   }
   return fallback;
 }
@@ -154,13 +164,16 @@ export function halfDayAllowed(start: string, end: string): boolean {
 
 /** Keep the chosen portion valid for the dates: over several days a half day becomes a full day. */
 export function coercePortion(portion: TLeavePortion, start: string, end: string): TLeavePortion {
-  return portion === "half" && !halfDayAllowed(start, end) ? "full" : portion;
+  // a date box is empty between two key presses: that is not a range yet
+  return portion === "half" && start && end && !halfDayAllowed(start, end) ? "full" : portion;
 }
 
 export type TLeaveForm = {
   user_id: string;
   start_date: string;
   end_date: string;
+  /** The Last day the person picked, when it is not First day. Empty: Last day follows First day. */
+  chosen_end?: string;
   portion: TLeavePortion;
   /** used when `portion` is "hours" */
   minutes: number;
@@ -181,6 +194,33 @@ export function emptyLeaveForm(today: string): TLeaveForm {
   };
 }
 
+/**
+ * First day changed. Last day equals First day until the person picks another Last day. A picked Last day
+ * is kept, and gives way only while First day is past it: typing a date reports in-between values (a full
+ * year before the month is typed), so the pick has to survive them.
+ */
+export function withFirstDay(form: TLeaveForm, start: string): TLeaveForm {
+  const chosen = form.portion === "hours" ? "" : (form.chosen_end ?? "");
+  const end = chosen > start ? chosen : start;
+  const portion = coercePortion(form.portion, start, end);
+  return { ...form, start_date: start, end_date: end, chosen_end: chosen, portion };
+}
+
+/** Last day changed by the person. */
+export function withLastDay(form: TLeaveForm, end: string): TLeaveForm {
+  const chosen = end === form.start_date ? "" : end;
+  return { ...form, end_date: end, chosen_end: chosen, portion: coercePortion(form.portion, form.start_date, end) };
+}
+
+/** A CSV file's text, or null when it is not UTF-8. A byte order mark is dropped. */
+export function decodeCsv(bytes: ArrayBuffer): string | null {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
 /** The dates to send: hours are always for one day, the first one. */
 const leaveEndDate = (form: TLeaveForm): string => (form.portion === "hours" ? form.start_date : form.end_date);
 
@@ -188,12 +228,13 @@ export function validateLeaveForm(form: TLeaveForm, { requirePerson = true } = {
   const errors: TLeaveFormErrors = {};
   const end = leaveEndDate(form);
   if (requirePerson && !form.user_id) errors.user_id = "Pick a person.";
-  if (!isIsoDate(form.start_date)) errors.start_date = "Pick a start date.";
+  if (!isIsoDate(form.start_date))
+    errors.start_date = form.portion === "hours" ? "Pick a date." : "Pick the First day.";
   else if (!isLeaveYear(form.start_date)) errors.start_date = "Pick a date between 2000 and 2100.";
-  if (!isIsoDate(end)) errors.end_date = "Pick an end date.";
+  if (!isIsoDate(end)) errors.end_date = "Pick the Last day.";
   else if (!isLeaveYear(end)) errors.end_date = "Pick a date between 2000 and 2100.";
   if (!errors.start_date && !errors.end_date) {
-    if (end < form.start_date) errors.end_date = "The end date can't be before the start date.";
+    if (end < form.start_date) errors.end_date = "Last day can't be before First day.";
     else if (form.portion === "half" && !halfDayAllowed(form.start_date, end)) {
       errors.portion = "A half day can only cover a single day.";
     }

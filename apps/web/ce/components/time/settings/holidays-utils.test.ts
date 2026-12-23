@@ -34,6 +34,10 @@ import {
   validateHolidayForm,
   validateLeaveForm,
   yearOptions,
+  decodeCsv,
+  hasServerAnswer,
+  withFirstDay,
+  withLastDay,
   type TLeaveForm,
 } from "./holidays-utils";
 import type { TDayOff, THolidayCalendar } from "./types";
@@ -343,5 +347,105 @@ describe("days off display", () => {
   it("formats a leave span", () => {
     expect(leaveSpan("2026-10-07", "2026-10-07")).toBe("Oct 7");
     expect(leaveSpan("2026-10-07", "2026-10-09")).toBe("Oct 7 – Oct 9");
+  });
+});
+
+describe("First day and Last day", () => {
+  const today = emptyLeaveForm("2026-12-22");
+  const range = withLastDay(withFirstDay(today, "2027-03-10"), "2027-03-12");
+  // the values a date box reports while someone types, year first
+  const typeFirst = (form: TLeaveForm, ...values: string[]) => values.reduce(withFirstDay, form);
+
+  it("keeps a half day while a date box is empty between two key presses", () => {
+    const half = { ...emptyLeaveForm("2026-10-07"), portion: "half" as const };
+    expect(withFirstDay(half, "").portion).toBe("half");
+    expect(withFirstDay(withFirstDay(half, ""), "2026-10-09").portion).toBe("half");
+    expect(withLastDay(half, "").portion).toBe("half");
+  });
+
+  it("moves an untouched Last day with First day, earlier and later", () => {
+    expect(withFirstDay(today, "2026-12-15")).toMatchObject({ start_date: "2026-12-15", end_date: "2026-12-15" });
+    expect(withFirstDay(today, "2027-01-04")).toMatchObject({ start_date: "2027-01-04", end_date: "2027-01-04" });
+  });
+
+  it("leaves no wrong Last day behind after an in-between typed value", () => {
+    expect(typeFirst(today, "2027-12-22", "2027-01-22", "2027-01-04")).toMatchObject({ end_date: "2027-01-04" });
+    expect(typeFirst(today, "", "2027-01-04")).toMatchObject({ end_date: "2027-01-04" });
+  });
+
+  it("keeps a chosen range and moves Last day only when First day passes it", () => {
+    expect(withFirstDay(range, "2027-03-08")).toMatchObject({ start_date: "2027-03-08", end_date: "2027-03-12" });
+    expect(withFirstDay(range, "2027-03-20")).toMatchObject({ start_date: "2027-03-20", end_date: "2027-03-20" });
+  });
+
+  it("does not lose a chosen Last day to an in-between typed value", () => {
+    expect(typeFirst(range, "2027-12-22", "2027-03-11")).toMatchObject({ end_date: "2027-03-12" });
+  });
+
+  it("follows First day again once Last day is set back to the same day", () => {
+    const single = withLastDay(range, "2027-03-10");
+    expect(withFirstDay(single, "2027-03-02")).toMatchObject({ end_date: "2027-03-02" });
+  });
+
+  it("keeps a half day a half day while the leave is one day", () => {
+    const half: TLeaveForm = { ...today, portion: "half" };
+    expect(withFirstDay(half, "2026-12-15")).toMatchObject({ end_date: "2026-12-15", portion: "half" });
+  });
+
+  it("keeps hours to one day", () => {
+    const hours: TLeaveForm = { ...range, portion: "hours", end_date: range.start_date };
+    expect(withFirstDay(hours, "2027-03-01")).toMatchObject({ end_date: "2027-03-01", portion: "hours" });
+  });
+});
+
+describe("leave wording", () => {
+  const ok: TLeaveForm = { ...emptyLeaveForm("2026-10-07"), user_id: "u1" };
+
+  it("names the fields First day and Last day", () => {
+    expect(validateLeaveForm({ ...ok, start_date: "", end_date: "" })).toMatchObject({
+      start_date: "Pick the First day.",
+      end_date: "Pick the Last day.",
+    });
+    expect(validateLeaveForm({ ...ok, portion: "hours", start_date: "" }).start_date).toBe("Pick a date.");
+    const before = "Last day can't be before First day.";
+    expect(validateLeaveForm({ ...ok, end_date: "2026-10-01" }).end_date).toBe(before);
+    expect(holidayErrorMessage({ code: "invalid_range" })).toBe(before);
+  });
+
+  it("says a reviewed request is no longer waiting", () => {
+    expect(holidayErrorMessage({ code: "already_reviewed" })).toBe("This request is no longer waiting for review.");
+  });
+
+  it("never shows text that looks like HTML", () => {
+    const page = "<html>\r\n<head><title>502 Bad Gateway</title></head><body></body></html>";
+    expect(holidayErrorMessage(page, "x")).toBe("x");
+    expect(holidayErrorMessage("<!DOCTYPE html>", "x")).toBe("x");
+    expect(holidayErrorMessage({ error: page }, "x")).toBe("x");
+    expect(holidayErrorMessage({ error: page }, "x", true)).toBe("x");
+    expect(holidayErrorMessage({ other: [page] }, "x")).toBe("x");
+    expect(ownLeaveErrorMessage(page, "x")).toBe("x");
+    expect(holidayErrorMessage("Use a number < 5.", "x")).toBe("Use a number < 5.");
+  });
+
+  it("knows when the server did not answer", () => {
+    expect(hasServerAnswer(undefined)).toBe(false);
+    expect(hasServerAnswer("")).toBe(false);
+    expect(hasServerAnswer("<html></html>")).toBe(false);
+    expect(hasServerAnswer({ code: "overlap" })).toBe(true);
+  });
+});
+
+const bytes = (...values: number[]) => new Uint8Array(values).buffer;
+
+describe("decodeCsv", () => {
+  it("reads UTF-8, with and without a byte order mark", () => {
+    expect(decodeCsv(new TextEncoder().encode("date,name\n2027-01-01,Fête").buffer)).toBe("date,name\n2027-01-01,Fête");
+    expect(decodeCsv(bytes(0xef, 0xbb, 0xbf, 0x64, 0x61, 0x74, 0x65))).toBe("date");
+  });
+
+  it("refuses other encodings", () => {
+    // "Fête" saved as Windows-1252, and a UTF-16 byte order mark
+    expect(decodeCsv(bytes(0x46, 0xea, 0x74, 0x65))).toBeNull();
+    expect(decodeCsv(bytes(0xff, 0xfe, 0x64, 0x00))).toBeNull();
   });
 });
