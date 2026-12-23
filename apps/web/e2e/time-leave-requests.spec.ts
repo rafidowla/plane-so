@@ -469,6 +469,127 @@ test("Add leave: Last day follows First day; an old server message goes when the
   }
 });
 
+test("Request leave: an old Last day does not come back, and typing keeps a half day", async ({ browser }) => {
+  const member = await newSession(browser, "member");
+  try {
+    await openMyLeave(member.page);
+    const order = await dateOrder(member.page);
+    await member.page.getByTestId("my-leave-request").click();
+    const dialog = member.page.getByTestId("leave-request-dialog");
+    const start = dialog.getByTestId("leave-request-start");
+    const end = dialog.getByTestId("leave-request-end");
+    const length = dialog.getByTestId("leave-request-portion");
+    const year = Number(localToday().slice(0, 4)) + 1;
+    const d = (monthDay: string) => `${year}-${monthDay}`;
+    const type = (input: Locator, monthDay: string) => typeDate(member.page, input, order, d(monthDay));
+    const retype = (input: Locator, monthDay: string, part: TPart) =>
+      typeParts(member.page, input, order, d(monthDay), [part]);
+    const onScreen = async (first: string, last: string, portion: "full" | "half") => {
+      await expect(start).toHaveValue(d(first));
+      await expect(end).toHaveValue(d(last));
+      await expect(length).toHaveValue(portion);
+    };
+
+    // a range survives being passed and typed back within one visit to First day
+    await type(start, "03-10");
+    await type(end, "03-12");
+    await retype(start, "05-10", "month");
+    await retype(start, "03-10", "month");
+    await onScreen("03-10", "03-12", "full");
+
+    // sequence 1: the range is gone once First day passed it, so a half day stays one
+    await type(start, "04-20");
+    await onScreen("04-20", "04-20", "full");
+    await length.selectOption("half");
+    await type(start, "03-08");
+    await onScreen("03-08", "03-08", "half");
+
+    // sequence 2: retyping only the year passes through 0002
+    await length.selectOption("full");
+    await type(start, "03-10");
+    await type(end, "03-12");
+    await type(start, "04-20");
+    await length.selectOption("half");
+    await retype(start, "04-20", "year");
+    await onScreen("04-20", "04-20", "half");
+
+    // sequence 3: after leaving First day, an old range stays gone
+    await length.selectOption("full");
+    await type(start, "03-10");
+    await type(end, "03-12");
+    await type(start, "04-01");
+    await dialog.getByTestId("leave-request-note").focus();
+    await type(start, "02-20");
+    await onScreen("02-20", "02-20", "full");
+
+    // sequence 4: retyping Last day of a half day ("20" passes through "2", before First day)
+    await type(start, "04-20");
+    await length.selectOption("half");
+    await type(end, "04-20");
+    await retype(end, "04-20", "year");
+    await onScreen("04-20", "04-20", "half");
+
+    // a Last day before First day keeps the Length, and nothing is sent
+    let sent = 0;
+    let body: unknown;
+    await member.page.route("**/time/leave-requests/", (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      sent += 1;
+      body = route.request().postDataJSON();
+      return route.fulfill({ status: 400, json: { error: "Not saved by this test." } });
+    });
+    await type(end, "04-18");
+    await onScreen("04-20", "04-18", "half");
+    await dialog.getByTestId("leave-request-submit").click();
+    await expect(dialog.getByTestId("leave-request-error")).toHaveText("Last day can't be before First day.");
+    expect(sent).toBe(0);
+
+    // what is on screen is what is sent
+    await type(end, "04-20");
+    await dialog.getByTestId("leave-request-submit").click();
+    await expect(dialog.getByTestId("leave-request-error")).toHaveText("Not saved by this test.");
+    expect(body).toMatchObject({ start_date: d("04-20"), end_date: d("04-20"), portion: "half" });
+
+    // only a real later Last day makes a half day a full day
+    await type(end, "04-22");
+    await onScreen("04-20", "04-22", "full");
+    expect(member.errors).toEqual([]);
+  } finally {
+    await member.context.close();
+  }
+});
+
+test("Edit leave: retyping the year of First day leaves a range as it was", async ({ browser }) => {
+  const admin = await newSession(browser, "admin");
+  const member = await newSession(browser, "member");
+  const note = `${NOTE} edit ${Date.now()}`;
+  try {
+    const me = (await (await member.request.get("/api/users/me/")).json()) as { id: string };
+    const first = futureWeekday();
+    const last = addDays(first, 4);
+    const res = await admin.request.post(api("time/leave/"), {
+      data: { user_id: me.id, start_date: first, end_date: last, portion: "full", leave_type: "vacation", note },
+    });
+    expect(res.ok(), `leave failed: ${res.status()} ${await res.text()}`).toBeTruthy();
+
+    await admin.page.goto(`/${E2E_WS}/time/settings/`);
+    const section = admin.page.getByTestId("settings-leave");
+    const row = section.getByTestId("leave-row").filter({ hasText: note });
+    await expect(row).toBeVisible({ timeout: 30_000 });
+    const order = await dateOrder(admin.page);
+    await row.getByTestId("leave-edit-open").click();
+    const start = section.getByTestId("leave-edit-start");
+    await typeParts(admin.page, start, order, first, ["year"]);
+    await expect(start).toHaveValue(first);
+    await expect(section.getByTestId("leave-edit-end")).toHaveValue(last);
+    await expect(section.getByTestId("leave-edit-portion")).toHaveValue("full");
+    expect(admin.errors).toEqual([]);
+  } finally {
+    await cleanUp(member.request, admin.request);
+    await Promise.all([admin.context.close(), member.context.close()]);
+  }
+});
+
 test("a lost answer says to check the list, and the list shows the saved request", async ({ browser }) => {
   const admin = await newSession(browser, "admin");
   const member = await newSession(browser, "member");
@@ -565,6 +686,58 @@ test("My leave: the note of admin-entered leave, the reason it cannot be withdra
   }
 });
 
+const NOT_CONFIRMED = "We could not confirm that the holidays were added. Check the list before you try again.";
+
+test("holiday import: a lost answer says to check the list; sending again adds nothing", async ({ browser }) => {
+  const admin = await newSession(browser, "admin");
+  const listName = `E2E lost import ${Date.now()}`;
+  const created = await admin.request.post(api("time/holiday-calendars/"), { data: { name: listName } });
+  expect(created.ok(), `list failed: ${created.status()} ${await created.text()}`).toBeTruthy();
+  const calendar = (await created.json()) as { id: string };
+  const year = new Date().getFullYear() + 1;
+
+  try {
+    await admin.page.goto(`/${E2E_WS}/time/settings/`);
+    await admin.page.getByTestId("holiday-calendar-select").filter({ hasText: listName }).click();
+    await admin.page.getByTestId("holiday-import-open").click();
+    const panel = admin.page.getByTestId("holiday-import");
+    await panel
+      .getByTestId("holiday-import-file")
+      .setInputFiles(csvFile(`date,name\n${year}-03-01,Spring\n${year}-12-24,Eve\n`));
+    await expect(panel.getByTestId("holiday-import-add-row")).toHaveCount(2);
+
+    // the server saves the rows, then the answer never arrives
+    let saved: number | undefined;
+    await admin.page.route(
+      "**/import/",
+      async (route) => {
+        saved = (await route.fetch()).status();
+        await route.abort();
+      },
+      { times: 1 }
+    );
+    const leaveReadAgain = admin.page.waitForRequest(
+      (r) => r.method() === "GET" && /\/time\/leave\/(\?|$)/.test(r.url())
+    );
+    await panel.getByTestId("holiday-import-confirm").click();
+    await expect(panel.getByTestId("holiday-import-error")).toHaveText(NOT_CONFIRMED);
+    await leaveReadAgain;
+    expect(saved).toBe(201);
+    await shot(admin.page, "import-lost-answer");
+
+    await panel.getByTestId("holiday-import-confirm").click();
+    await expect(admin.page.getByTestId("holiday-import")).toHaveCount(0);
+    await expect(admin.page.getByText("These dates are already in the list.")).toBeVisible();
+    await expect(admin.page.getByText(/Added 0/)).toHaveCount(0);
+    await admin.page.getByTestId("holiday-year").selectOption(String(year));
+    await expect(admin.page.getByTestId("holiday-row")).toHaveCount(2);
+    expect(admin.errors).toEqual([]);
+  } finally {
+    await admin.request.delete(api(`time/holiday-calendars/${calendar.id}/`));
+    await admin.context.close();
+  }
+});
+
 test("holiday import: the same file, fixed on disk, can be chosen again", async ({ browser }, testInfo) => {
   const admin = await newSession(browser, "admin");
   const listName = `E2E reimport ${Date.now()}`;
@@ -596,8 +769,19 @@ test("holiday import: the same file, fixed on disk, can be chosen again", async 
     await expect(input).toHaveValue("");
     await expect(panel.getByTestId("holiday-import-file-name")).toHaveText("Chosen file: holidays.csv");
 
+    // the name is shown once: the browser's own file box, which would say "No file chosen", is not on screen
+    await expect(input).toBeHidden();
+
+    // opening the picker and choosing nothing changes nothing
+    const choose = panel.getByTestId("holiday-import-choose");
+    await Promise.all([admin.page.waitForEvent("filechooser"), choose.click()]);
+    await expect(panel.getByTestId("holiday-import-file-name")).toHaveText("Chosen file: holidays.csv");
+    await expect(panel.getByTestId("holiday-import-error-row")).toContainText("Row 2");
+
+    // the same file again, through the button and the picker
     writeFileSync(path, `\ufeffdate,name\n${year}-03-01,F\u00eate\n`);
-    await input.setInputFiles(path);
+    const [chooser] = await Promise.all([admin.page.waitForEvent("filechooser"), choose.click()]);
+    await chooser.setFiles(path);
     await expect(panel.getByTestId("holiday-import-add-row")).toHaveCount(1);
     await expect(panel.getByTestId("holiday-import-error-row")).toHaveCount(0);
     await panel.getByTestId("holiday-import-preview").scrollIntoViewIfNeeded();
@@ -616,7 +800,7 @@ test("holiday import: the same file, fixed on disk, can be chosen again", async 
     await panel.getByTestId("holiday-import-confirm").click();
     await expect(panel.getByTestId("holiday-import-cancel")).toBeDisabled();
     release();
-    await expect(panel.getByTestId("holiday-import-error")).toContainText("Couldn't import the file.");
+    await expect(panel.getByTestId("holiday-import-error")).toContainText(NOT_CONFIRMED);
     await expect(panel.getByTestId("holiday-import-error")).not.toContainText("Bad Gateway");
     await panel.getByTestId("holiday-import-confirm").click();
     await expect(admin.page.getByTestId("holiday-import")).toHaveCount(0);
