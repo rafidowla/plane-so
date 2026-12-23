@@ -20,6 +20,11 @@ const isLeaveDataKey = (key: unknown, slug: string): boolean => {
   );
 };
 
+/** Never rejects: a save that worked must not look failed because the lists could not be read again. */
 export const refreshLeaveData = async (slug: string): Promise<void> => {
-  await globalMutate((key) => isLeaveDataKey(key, slug));
+  try {
+    await globalMutate((key) => isLeaveDataKey(key, slug));
+  } catch {
+    // each list keeps its data and reports its own load error
+  }
 };

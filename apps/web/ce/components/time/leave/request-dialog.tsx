@@ -21,6 +21,7 @@ import { setToast } from "@plane/blocks/toast";
 import { timeTrackingService } from "@/plane-web/services/time-tracking.service";
 import {
   emptyLeaveForm,
+  hasServerAnswer,
   ownLeaveErrorMessage,
   todayIso,
   toLeavePayload,
@@ -54,13 +55,18 @@ export function LeaveRequestDialog({ workspaceSlug, approvalHint, onClose }: Pro
       setToast({ type: "success", title: "Leave request sent", message: approvalHint });
       onClose();
     } catch (err) {
-      setServerError({ code: (err as { code?: string })?.code, message: ownLeaveErrorMessage(err) });
+      const message = hasServerAnswer(err)
+        ? ownLeaveErrorMessage(err)
+        : "We could not confirm that this was saved. Check your leave list before you send it again.";
+      setServerError({ code: (err as { code?: string } | undefined)?.code, message });
       setBusy(false);
+      // the request may have been saved: show what the server has now
+      void refreshLeaveData(workspaceSlug);
     }
   };
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent size="sm" data-prevent-outside-click>
         <form
           className="flex min-h-0 flex-1 flex-col"
@@ -106,7 +112,15 @@ export function LeaveRequestDialog({ workspaceSlug, approvalHint, onClose }: Pro
             </DialogBody>
           </DialogMain>
           <DialogActions>
-            <Button variant="secondary" size="md" stretch="auto" label="Cancel" type="button" onClick={onClose} />
+            <Button
+              variant="secondary"
+              size="md"
+              stretch="auto"
+              label="Cancel"
+              type="button"
+              disabled={busy}
+              onClick={onClose}
+            />
             <Button
               variant="primary"
               size="md"

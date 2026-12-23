@@ -5,7 +5,7 @@
  */
 // FORK: time-tracking-v2 holidays/leave (PSR-122) — per-person leave entered by workspace admins (no
 // approval flow here; requests are reviewed in Approvals). Leave lowers Expected hours; it never blocks logging time.
-import { useMemo, useState } from "react";
+import { useMemo, useState, type SetStateAction } from "react";
 import { Button } from "@makeplane/propel/components/button";
 import { Loader } from "@plane/blocks/skeleton";
 import { setToast } from "@plane/blocks/toast";
@@ -18,6 +18,7 @@ import { useLeave } from "./holiday-data";
 import {
   emptyLeaveForm,
   halfDayAllowed,
+  hasServerAnswer,
   holidayErrorMessage,
   leaveAmountLabel,
   leaveDates,
@@ -53,12 +54,19 @@ type TFormProps = {
   testId: string;
   busy: boolean;
   serverError: string | null;
+  /** the form changed or was sent again: an earlier server error no longer applies */
+  onEdit: () => void;
   onSubmit: (form: TLeaveForm) => void;
   onCancel?: () => void;
 };
 
-function LeaveForm({ initial, people, submitLabel, testId, busy, serverError, onSubmit, onCancel }: TFormProps) {
+function LeaveForm(props: TFormProps) {
+  const { initial, people, submitLabel, testId, busy, serverError, onEdit, onSubmit, onCancel } = props;
   const [form, setForm] = useState<TLeaveForm>(initial);
+  const change = (next: SetStateAction<TLeaveForm>) => {
+    setForm(next);
+    onEdit();
+  };
   const [touched, setTouched] = useState(false);
   const errors = validateLeaveForm(form);
   const halfOk = halfDayAllowed(form.start_date, form.portion === "hours" ? form.start_date : form.end_date);
@@ -72,6 +80,7 @@ function LeaveForm({ initial, people, submitLabel, testId, busy, serverError, on
       onSubmit={(e) => {
         e.preventDefault();
         setTouched(true);
+        onEdit();
         if (Object.keys(errors).length === 0) onSubmit(form);
       }}
     >
@@ -80,7 +89,7 @@ function LeaveForm({ initial, people, submitLabel, testId, busy, serverError, on
           aria-label="Person"
           data-testid={`${testId}-person`}
           value={form.user_id}
-          onChange={(e) => setForm((f) => ({ ...f, user_id: e.target.value }))}
+          onChange={(e) => change((f) => ({ ...f, user_id: e.target.value }))}
           className={inputClass(touched && Boolean(errors.user_id))}
         >
           <option value="">Pick a person</option>
@@ -91,7 +100,7 @@ function LeaveForm({ initial, people, submitLabel, testId, busy, serverError, on
             </option>
           ))}
         </select>
-        <LeaveFields form={form} onChange={setForm} errors={touched ? errors : {}} testId={testId} layout="inline" />
+        <LeaveFields form={form} onChange={change} errors={touched ? errors : {}} testId={testId} layout="inline" />
         <Button
           variant="secondary"
           size="sm"
@@ -118,6 +127,7 @@ const toForm = (leave: TLeave): TLeaveForm => ({
   user_id: leave.user_id,
   start_date: leave.start_date,
   end_date: leave.end_date,
+  chosen_end: leave.end_date === leave.start_date ? "" : leave.end_date,
   portion: leave.portion,
   minutes: leave.minutes ?? 60,
   leave_type: leave.leave_type ?? "other",
@@ -138,7 +148,12 @@ function LeaveRow({ workspaceSlug, leave, people }: { workspaceSlug: string; lea
       setEditing(false);
       setError(null);
     } catch (err) {
-      setError(holidayErrorMessage(err));
+      setError(
+        hasServerAnswer(err)
+          ? holidayErrorMessage(err)
+          : "We could not confirm that this was saved. Check the leave list before you save it again."
+      );
+      void refreshLeaveData(workspaceSlug);
     } finally {
       setBusy(false);
     }
@@ -164,6 +179,7 @@ function LeaveRow({ workspaceSlug, leave, people }: { workspaceSlug: string; lea
             testId="leave-edit"
             busy={busy}
             serverError={error}
+            onEdit={() => setError(null)}
             onSubmit={save}
             onCancel={() => {
               setEditing(false);
@@ -220,7 +236,12 @@ export function LeaveSettings({ workspaceSlug }: { workspaceSlug: string }) {
       setFormKey((k) => k + 1);
       setToast({ type: "success", title: "Leave added" });
     } catch (err) {
-      setFormError(holidayErrorMessage(err));
+      setFormError(
+        hasServerAnswer(err)
+          ? holidayErrorMessage(err)
+          : "We could not confirm that this was saved. Check the leave list before you add it again."
+      );
+      void refreshLeaveData(workspaceSlug);
     } finally {
       setBusy(false);
     }
@@ -241,6 +262,7 @@ export function LeaveSettings({ workspaceSlug }: { workspaceSlug: string }) {
           testId="leave-new"
           busy={busy}
           serverError={formError}
+          onEdit={() => setFormError(null)}
           onSubmit={add}
         />
       )}

@@ -82,7 +82,9 @@ function LeaveReviewDialog({
       setToast({ type: "success", title: approve ? "Leave approved" : "Leave rejected" });
       onClose();
     } catch (err) {
-      setError({ code: (err as { code?: string })?.code, message: holidayErrorMessage(err) });
+      const code = (err as { code?: string } | undefined)?.code;
+      // "not_a_member": the server's sentence also says that the request can be rejected
+      setError({ code, message: holidayErrorMessage(err, "Couldn't save.", code === "not_a_member") });
       setBusy(false);
       // someone else may have acted first: show the current list behind the dialog
       await refreshLeaveData(workspaceSlug);
@@ -90,7 +92,7 @@ function LeaveReviewDialog({
   };
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent size="sm" data-prevent-outside-click>
         <form
           className="flex min-h-0 flex-1 flex-col"
@@ -141,7 +143,15 @@ function LeaveReviewDialog({
             </DialogBody>
           </DialogMain>
           <DialogActions>
-            <Button variant="secondary" size="md" stretch="auto" label="Cancel" type="button" onClick={onClose} />
+            <Button
+              variant="secondary"
+              size="md"
+              stretch="auto"
+              label="Cancel"
+              type="button"
+              disabled={busy}
+              onClick={onClose}
+            />
             <Button
               variant={approve ? "primary" : "danger"}
               size="md"
