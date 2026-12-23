@@ -4,11 +4,12 @@
  * See the LICENSE file for details.
  */
 // FORK: e2e — Push 3 leave requests: request -> notification -> approval -> timesheet and report; reject with a
-// note; withdraw; the hours limit; who sees what; holiday CSV import.
+// note; withdraw; the hours limit; who sees what; holiday CSV import; First day and Last day typed by hand.
 // Sessions: admin (qa-visual, workspace admin), member (qa-member), guest (qa-guest).
 /* oxlint-disable no-await-in-loop -- browser steps and cleanup run one after another */
-import { expect, test, type APIRequestContext, type Browser, type Page } from "@playwright/test";
-import { E2E_WS } from "./helpers";
+import { writeFileSync } from "node:fs";
+import { expect, test, type APIRequestContext, type Browser, type Locator, type Page } from "@playwright/test";
+import { E2E_WS, localToday } from "./helpers";
 
 const SHOT_DIR = process.env.E2E_SHOT_DIR;
 const api = (path: string) => `/api/workspaces/${E2E_WS}/${path}`;
@@ -326,6 +327,302 @@ test("holiday import: errors block the confirm, a good file is previewed, then a
     await expect(admin.page.getByTestId("holiday-import")).toHaveCount(0);
     await expect(admin.page.locator(`[data-testid="holiday-row"][data-date="${year}-12-24"]`)).toContainText("Eve");
     expect(admin.errors).toEqual([]);
+  } finally {
+    await admin.request.delete(api(`time/holiday-calendars/${calendar.id}/`));
+    await admin.context.close();
+  }
+});
+
+const addDays = (iso: string, days: number) =>
+  new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+
+/** Holds a request back until the test lets it go. */
+function gate() {
+  let resolve!: () => void;
+  const held = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { held, release: () => resolve() };
+}
+
+type TPart = "year" | "month" | "day";
+
+/** The order of the three parts in a date box. It follows the computer's region, so it is measured. Call with no dialog open. */
+async function dateOrder(page: Page): Promise<TPart[]> {
+  await page.evaluate(() => {
+    const probe = document.createElement("input");
+    probe.type = "date";
+    probe.id = "date-probe";
+    document.body.append(probe);
+  });
+  const probe = page.locator("#date-probe");
+  const order: TPart[] = [];
+  await probe.fill("2001-02-03");
+  await probe.blur();
+  await probe.focus();
+  for (let index = 0; index < 3; index++) {
+    const before = (await probe.inputValue()).split("-");
+    await page.keyboard.press("ArrowUp");
+    const after = (await probe.inputValue()).split("-");
+    order.push((["year", "month", "day"] as const)[after.findIndex((part, i) => part !== before[i])]);
+    await page.keyboard.press("ArrowRight");
+  }
+  await probe.evaluate((node) => node.remove());
+  expect(new Set(order)).toEqual(new Set(["day", "month", "year"]));
+  return order;
+}
+
+/** Key by key into the named parts of a focused date box, in the order given. */
+async function typeParts(page: Page, input: Locator, order: TPart[], iso: string, parts: TPart[]) {
+  const [year, month, day] = iso.split("-");
+  const text = { year, month, day };
+  await input.focus();
+  for (const part of parts) {
+    for (let i = 0; i < 2; i++) await page.keyboard.press("ArrowLeft"); // back to the first part
+    for (let i = 0; i < order.indexOf(part); i++) await page.keyboard.press("ArrowRight");
+    await page.keyboard.type(text[part]);
+  }
+}
+
+/** As a person does it: left to right. */
+const typeDate = (page: Page, input: Locator, order: TPart[], iso: string) => typeParts(page, input, order, iso, order);
+
+async function dateFormChecks(page: Page, form: Locator, testId: string, order: TPart[]) {
+  const start = form.getByTestId(`${testId}-start`);
+  const end = form.getByTestId(`${testId}-end`);
+  const today = localToday();
+  const nextYear = `${Number(today.slice(0, 4)) + 1}-01-04`;
+  await expect(start).toHaveValue(today);
+
+  // a day in the past: one day, not a range up to today
+  await typeDate(page, start, order, addDays(today, -7));
+  await expect(start).toHaveValue(addDays(today, -7));
+  await expect(end).toHaveValue(addDays(today, -7));
+
+  // a half day stays a half day, earlier and later
+  await form.getByTestId(`${testId}-portion`).selectOption("half");
+  for (const date of [addDays(today, -14), addDays(today, 21)]) {
+    await typeDate(page, start, order, date);
+    await expect(end).toHaveValue(date);
+    await expect(form.getByTestId(`${testId}-portion`)).toHaveValue("half");
+  }
+  await form.getByTestId(`${testId}-portion`).selectOption("full");
+
+  // the year typed first leaves no Last day behind
+  await typeDate(page, start, order, today);
+  await typeParts(page, start, order, nextYear, ["year", "month", "day"]);
+  await expect(start).toHaveValue(nextYear);
+  await expect(end).toHaveValue(nextYear);
+
+  // a Last day the person picked stays, until First day passes it
+  await typeDate(page, end, order, addDays(nextYear, 10));
+  await typeDate(page, start, order, addDays(nextYear, 2));
+  await expect(end).toHaveValue(addDays(nextYear, 10));
+  await typeDate(page, start, order, addDays(nextYear, 15));
+  await expect(end).toHaveValue(addDays(nextYear, 15));
+}
+
+test("Request leave: Last day follows First day when typed by hand", async ({ browser }) => {
+  const member = await newSession(browser, "member");
+  try {
+    await openMyLeave(member.page);
+    const order = await dateOrder(member.page);
+    await member.page.getByTestId("my-leave-request").click();
+    const dialog = member.page.getByTestId("leave-request-dialog");
+    await dateFormChecks(member.page, dialog, "leave-request", order);
+    expect(member.errors).toEqual([]);
+  } finally {
+    await member.context.close();
+  }
+});
+
+test("Add leave: Last day follows First day; an old server message goes when the form changes", async ({ browser }) => {
+  const admin = await newSession(browser, "admin");
+  try {
+    await admin.page.goto(`/${E2E_WS}/time/settings/`);
+    const section = admin.page.getByTestId("settings-leave");
+    await expect(section).toBeVisible({ timeout: 30_000 });
+    await dateFormChecks(admin.page, section, "leave-new", await dateOrder(admin.page));
+
+    // nothing is saved: the browser answers for the server
+    await admin.page.route("**/time/leave/", (route) =>
+      route.request().method() === "POST"
+        ? route.fulfill({ status: 400, json: { error: "The server refused this leave." } })
+        : route.continue()
+    );
+    await section.getByTestId("leave-new-person").selectOption({ index: 1 });
+    await section.getByTestId("leave-new-submit").click();
+    const error = section.getByTestId("leave-new-error");
+    await expect(error).toContainText("The server refused this leave.");
+    await section.getByTestId("leave-new-note").fill("x");
+    await expect(error).toHaveCount(0);
+
+    await section.getByTestId("leave-new-submit").click();
+    await expect(error).toContainText("The server refused this leave.");
+    await section.getByTestId("leave-new-start").fill("");
+    await section.getByTestId("leave-new-submit").click();
+    await expect(error).toContainText("Pick the First day.");
+    await shot(admin.page, "admin-add-new-error");
+    expect(admin.errors).toEqual([]);
+  } finally {
+    await admin.context.close();
+  }
+});
+
+test("a lost answer says to check the list, and the list shows the saved request", async ({ browser }) => {
+  const admin = await newSession(browser, "admin");
+  const member = await newSession(browser, "member");
+  const note = `${NOTE} lost ${Date.now()}`;
+  try {
+    await openMyLeave(member.page);
+    const { held, release } = gate();
+    // the server saves the request, then the answer never arrives
+    await member.page.route("**/time/leave-requests/", async (route) => {
+      if (route.request().method() !== "POST") return route.continue();
+      await route.fetch();
+      await held;
+      return route.abort();
+    });
+    const order = await dateOrder(member.page);
+    await member.page.getByTestId("my-leave-request").click();
+    const dialog = member.page.getByTestId("leave-request-dialog");
+    await typeDate(member.page, dialog.getByTestId("leave-request-start"), order, futureWeekday());
+    await dialog.getByTestId("leave-request-note").fill(note);
+    await dialog.getByTestId("leave-request-submit").click();
+
+    // no closing while it is being sent
+    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await member.page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+
+    release();
+    await expect(dialog.getByTestId("leave-request-error")).toHaveText(
+      "We could not confirm that this was saved. Check your leave list before you send it again."
+    );
+    await expect(member.page.getByTestId("my-leave-row").filter({ hasText: note })).toHaveCount(1);
+    await shot(member.page, "request-lost-answer");
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(member.errors).toEqual([]);
+  } finally {
+    await cleanUp(member.request, admin.request);
+    await Promise.all([admin.context.close(), member.context.close()]);
+  }
+});
+
+test("My leave: the note of admin-entered leave, the reason it cannot be withdrawn, and a gateway page", async ({
+  browser,
+}) => {
+  const admin = await newSession(browser, "admin");
+  const member = await newSession(browser, "member");
+  const note = `${NOTE} by admin ${Date.now()}`;
+  try {
+    const me = (await (await member.request.get("/api/users/me/")).json()) as { id: string };
+    const date = futureWeekday();
+    const res = await admin.request.post(api("time/leave/"), {
+      data: { user_id: me.id, start_date: date, end_date: date, portion: "full", leave_type: "vacation", note },
+    });
+    expect(res.ok(), `leave failed: ${res.status()} ${await res.text()}`).toBeTruthy();
+    const { id } = (await res.json()) as { id: string };
+
+    await openMyLeave(member.page);
+    const row = myRow(member.page, id);
+    await expect(row).toContainText(`Note: ${note}`);
+    await expect(row).not.toContainText("Your note:");
+
+    // an approved timesheet week: the server's flag is set here (the API tests cover when it is sent)
+    await member.page.route("**/time/leave-requests/?**", async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as { results: { id: string }[] };
+      body.results = body.results.map((r) => (r.id === id ? { ...r, can_withdraw: false, withdraw_locked: true } : r));
+      await route.fulfill({ response, json: body });
+    });
+    await openMyLeave(member.page);
+    await expect(row.getByTestId("my-leave-withdraw-locked")).toHaveText(
+      "You cannot withdraw this leave because the timesheet for that week is approved."
+    );
+    await expect(row.getByTestId("my-leave-withdraw")).toHaveCount(0);
+    await shot(member.page, "my-leave-locked");
+
+    await member.page.unroute("**/time/leave-requests/?**");
+    await member.page.route("**/time/leave-requests/?**", (route) =>
+      route.fulfill({
+        status: 502,
+        contentType: "text/html",
+        body: "<html><body><h1>502 Bad Gateway</h1></body></html>",
+      })
+    );
+    await openMyLeave(member.page);
+    const mine = member.page.getByTestId("my-leave");
+    await expect(mine).toContainText("Couldn't load", { timeout: 30_000 });
+    await expect(mine).not.toContainText("<html>");
+    await expect(mine).not.toContainText("Bad Gateway");
+    await shot(member.page, "my-leave-gateway-error");
+  } finally {
+    await member.page.unrouteAll({ behavior: "ignoreErrors" });
+    await cleanUp(member.request, admin.request);
+    await Promise.all([admin.context.close(), member.context.close()]);
+  }
+});
+
+test("holiday import: the same file, fixed on disk, can be chosen again", async ({ browser }, testInfo) => {
+  const admin = await newSession(browser, "admin");
+  const listName = `E2E reimport ${Date.now()}`;
+  const created = await admin.request.post(api("time/holiday-calendars/"), { data: { name: listName } });
+  expect(created.ok(), `list failed: ${created.status()} ${await created.text()}`).toBeTruthy();
+  const calendar = (await created.json()) as { id: string };
+  const year = new Date().getFullYear() + 1;
+  const path = testInfo.outputPath("holidays.csv");
+
+  try {
+    await admin.page.goto(`/${E2E_WS}/time/settings/`);
+    await admin.page.getByTestId("holiday-calendar-select").filter({ hasText: listName }).click();
+    await admin.page.getByTestId("holiday-import-open").click();
+    const panel = admin.page.getByTestId("holiday-import");
+    const input = panel.getByTestId("holiday-import-file");
+
+    // saved in another encoding
+    writeFileSync(path, Buffer.from(`date,name\n${year}-03-01,F\u00eate\n`, "latin1"));
+    await input.setInputFiles(path);
+    await expect(panel.getByTestId("holiday-import-error")).toContainText(
+      "Save the file as CSV UTF-8, then choose it again."
+    );
+    await expect(input).toHaveValue("");
+
+    writeFileSync(path, `date,name\nnot-a-date,Bad\n`);
+    await input.setInputFiles(path);
+    await expect(panel.getByTestId("holiday-import-error-row")).toContainText("Row 2");
+    // an empty box is what makes the browser report the same file name again
+    await expect(input).toHaveValue("");
+    await expect(panel.getByTestId("holiday-import-file-name")).toHaveText("Chosen file: holidays.csv");
+
+    writeFileSync(path, `\ufeffdate,name\n${year}-03-01,F\u00eate\n`);
+    await input.setInputFiles(path);
+    await expect(panel.getByTestId("holiday-import-add-row")).toHaveCount(1);
+    await expect(panel.getByTestId("holiday-import-error-row")).toHaveCount(0);
+    await panel.getByTestId("holiday-import-preview").scrollIntoViewIfNeeded();
+    await shot(admin.page, "import-same-file");
+
+    // a gateway fault on Add: the same preview can be sent again, and Cancel waits for the answer
+    const { held, release } = gate();
+    await admin.page.route(
+      "**/import/",
+      async (route) => {
+        await held;
+        await route.fulfill({ status: 502, contentType: "text/html", body: "<html>502 Bad Gateway</html>" });
+      },
+      { times: 1 }
+    );
+    await panel.getByTestId("holiday-import-confirm").click();
+    await expect(panel.getByTestId("holiday-import-cancel")).toBeDisabled();
+    release();
+    await expect(panel.getByTestId("holiday-import-error")).toContainText("Couldn't import the file.");
+    await expect(panel.getByTestId("holiday-import-error")).not.toContainText("Bad Gateway");
+    await panel.getByTestId("holiday-import-confirm").click();
+    await expect(admin.page.getByTestId("holiday-import")).toHaveCount(0);
+    await expect(admin.page.locator(`[data-testid="holiday-row"][data-date="${year}-03-01"]`)).toContainText(
+      "F\u00eate"
+    );
   } finally {
     await admin.request.delete(api(`time/holiday-calendars/${calendar.id}/`));
     await admin.context.close();
