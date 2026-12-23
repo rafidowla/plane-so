@@ -21,6 +21,7 @@ import { setToast } from "@plane/blocks/toast";
 import { timeTrackingService } from "@/plane-web/services/time-tracking.service";
 import {
   emptyLeaveForm,
+  endFirstDayEdit,
   hasServerAnswer,
   ownLeaveErrorMessage,
   todayIso,
@@ -45,6 +46,7 @@ export function LeaveRequestDialog({ workspaceSlug, approvalHint, onClose }: Pro
 
   const submit = async () => {
     setTouched(true);
+    setForm(endFirstDayEdit);
     if (Object.keys(errors).length > 0 || busy) return;
     setBusy(true);
     setServerError(null);

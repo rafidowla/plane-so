@@ -38,6 +38,8 @@ import {
   hasServerAnswer,
   withFirstDay,
   withLastDay,
+  withPortion,
+  endFirstDayEdit,
   type TLeaveForm,
 } from "./holidays-utils";
 import type { TDayOff, THolidayCalendar } from "./types";
@@ -395,6 +397,69 @@ describe("First day and Last day", () => {
   it("keeps hours to one day", () => {
     const hours: TLeaveForm = { ...range, portion: "hours", end_date: range.start_date };
     expect(withFirstDay(hours, "2027-03-01")).toMatchObject({ end_date: "2027-03-01", portion: "hours" });
+  });
+});
+
+// the values a date box reports while the year of 2027 is typed
+const yearOf = (rest: string) => ["0002", "0020", "0202", "2027"].map((year) => `${year}${rest}`);
+const day = (date: string, portion: "full" | "half" = "full") => ({ start_date: date, end_date: date, portion });
+
+describe("a Last day held during First day typing", () => {
+  const today = emptyLeaveForm("2026-12-22");
+  const range = withLastDay(withFirstDay(today, "2027-03-10"), "2027-03-12");
+  // one visit to a date box: the values it reports while someone types, then focus leaves it
+  const typeFirst = (form: TLeaveForm, ...values: string[]) => endFirstDayEdit(values.reduce(withFirstDay, form));
+  const typeLast = (form: TLeaveForm, ...values: string[]) => values.reduce(withLastDay, form);
+  const collapsed = typeFirst(range, "2027-04-20");
+  const half = withPortion(collapsed, "half");
+
+  it("is forgotten once First day editing ends with one day on screen", () => {
+    expect(collapsed).toMatchObject(day("2027-04-20"));
+    expect(typeFirst(half, "2027-03-08")).toMatchObject(day("2027-03-08", "half"));
+    expect(typeFirst(collapsed, "2027-03-08")).toMatchObject(day("2027-03-08"));
+    expect(typeFirst(typeFirst(range, "2027-04-01"), "2026-12-21")).toMatchObject(day("2026-12-21"));
+  });
+
+  it("is forgotten when Length changes", () => {
+    // no blur: the Length list can change while the date box still has focus
+    const open = withFirstDay(range, "2027-04-20");
+    expect(withFirstDay(withPortion(open, "half"), "2027-03-08")).toMatchObject(day("2027-03-08", "half"));
+    expect(withFirstDay(withPortion(open, "full"), "2027-03-08")).toMatchObject(day("2027-03-08"));
+  });
+
+  it("is never used by a half day or hours", () => {
+    const typed = yearOf("-04-20").reduce(withFirstDay, half);
+    expect(typed).toMatchObject(day("2027-04-20", "half"));
+    for (const value of yearOf("-04-20"))
+      expect(withFirstDay(half, value)).toMatchObject({ end_date: value, portion: "half" });
+    expect(withFirstDay(withPortion(range, "hours"), "2027-03-01")).toMatchObject({ end_date: "2027-03-01" });
+  });
+
+  it("does not turn a half day into a full day while Last day is retyped", () => {
+    // day "20" passes through "2", a date before First day
+    expect(typeLast(half, "2027-04-02")).toMatchObject({ portion: "half" });
+    expect(typeLast(half, "2027-04-02", "2027-04-20")).toMatchObject(day("2027-04-20", "half"));
+    for (const value of ["", ...yearOf("-04-20")])
+      expect(typeLast(half, value)).toMatchObject({ portion: "half", end_date: value });
+    expect(typeLast(half, ...yearOf("-04-20"))).toMatchObject(day("2027-04-20", "half"));
+  });
+
+  it("turns a half day into a full day only for a real later Last day", () => {
+    expect(typeLast(half, "2027-04-22")).toMatchObject({ end_date: "2027-04-22", portion: "full" });
+    const earlier = typeLast(half, "2027-04-18");
+    expect(earlier).toMatchObject({ end_date: "2027-04-18", portion: "half" });
+    expect(validateLeaveForm(earlier, { requirePerson: false }).end_date).toBe("Last day can't be before First day.");
+    const farAway = typeLast(half, "2150-04-22");
+    expect(farAway.portion).toBe("half");
+    expect(validateLeaveForm(farAway, { requirePerson: false }).end_date).toBe("Pick a date between 2000 and 2100.");
+  });
+
+  it("keeps a range on screen when First day is edited again", () => {
+    const moved = typeFirst(range, "2027-03-08");
+    expect(moved).toMatchObject({ start_date: "2027-03-08", end_date: "2027-03-12" });
+    expect(typeFirst(moved, ...yearOf("-03-08"))).toMatchObject({ start_date: "2027-03-08", end_date: "2027-03-12" });
+    // past the range and back again in one visit: nothing is lost
+    expect(typeFirst(range, "2027-12-22", "2027-03-11")).toMatchObject({ end_date: "2027-03-12" });
   });
 });
 

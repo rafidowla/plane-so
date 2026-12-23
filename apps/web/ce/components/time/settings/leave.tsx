@@ -17,6 +17,7 @@ import { DeleteButton, ErrorLine, SectionHeader, TD_CLASS, TH_CLASS, inputClass 
 import { useLeave } from "./holiday-data";
 import {
   emptyLeaveForm,
+  endFirstDayEdit,
   halfDayAllowed,
   hasServerAnswer,
   holidayErrorMessage,
@@ -80,6 +81,7 @@ function LeaveForm(props: TFormProps) {
       onSubmit={(e) => {
         e.preventDefault();
         setTouched(true);
+        setForm(endFirstDayEdit);
         onEdit();
         if (Object.keys(errors).length === 0) onSubmit(form);
       }}
@@ -127,7 +129,6 @@ const toForm = (leave: TLeave): TLeaveForm => ({
   user_id: leave.user_id,
   start_date: leave.start_date,
   end_date: leave.end_date,
-  chosen_end: leave.end_date === leave.start_date ? "" : leave.end_date,
   portion: leave.portion,
   minutes: leave.minutes ?? 60,
   leave_type: leave.leave_type ?? "other",

@@ -10,11 +10,12 @@ import { inputClass } from "../settings/holiday-controls";
 import {
   LEAVE_LENGTH_OPTIONS,
   LEAVE_TYPE_OPTIONS,
-  coercePortion,
+  endFirstDayEdit,
   halfDayAllowed,
   leaveMinuteOptions,
   withFirstDay,
   withLastDay,
+  withPortion,
   type TLeaveForm,
   type TLeaveFormErrors,
 } from "../settings/holidays-utils";
@@ -46,12 +47,6 @@ export function LeaveFields({ form, onChange, errors, testId, layout }: Props) {
       control
     );
 
-  const setPortion = (portion: TLeavePortion) => {
-    const end = portion === "hours" || form.end_date < form.start_date ? form.start_date : form.end_date;
-    const chosen = portion === "hours" ? "" : form.chosen_end;
-    onChange({ ...form, end_date: end, chosen_end: chosen, portion: coercePortion(portion, form.start_date, end) });
-  };
-
   return (
     <div className={stacked ? "grid grid-cols-1 gap-3 sm:grid-cols-2" : "contents"}>
       {field(
@@ -76,7 +71,7 @@ export function LeaveFields({ form, onChange, errors, testId, layout }: Props) {
           aria-label="Length"
           data-testid={`${testId}-portion`}
           value={form.portion}
-          onChange={(e) => setPortion(e.target.value as TLeavePortion)}
+          onChange={(e) => onChange(withPortion(form, e.target.value as TLeavePortion))}
           className={fieldClass()}
         >
           {LEAVE_LENGTH_OPTIONS.map((o) => (
@@ -94,6 +89,8 @@ export function LeaveFields({ form, onChange, errors, testId, layout }: Props) {
           data-testid={`${testId}-start`}
           value={form.start_date}
           onChange={(e) => onChange(withFirstDay(form, e.target.value))}
+          // only when something is held: a plain blur must not count as an edit (it would clear a server error)
+          onBlur={() => form.held_end && onChange(endFirstDayEdit(form))}
           className={fieldClass(errors.start_date)}
         />
       )}

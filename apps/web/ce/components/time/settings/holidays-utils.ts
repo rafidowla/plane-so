@@ -162,18 +162,22 @@ export function halfDayAllowed(start: string, end: string): boolean {
   return Boolean(start) && start === end;
 }
 
-/** Keep the chosen portion valid for the dates: over several days a half day becomes a full day. */
+const isLeaveDate = (date: string): boolean => isIsoDate(date) && isLeaveYear(date);
+
+/**
+ * A half day becomes a full day only for a real later Last day. A date box also reports values while someone
+ * types (empty, year 0002, a day before First day): those keep the Length.
+ */
 export function coercePortion(portion: TLeavePortion, start: string, end: string): TLeavePortion {
-  // a date box is empty between two key presses: that is not a range yet
-  return portion === "half" && start && end && !halfDayAllowed(start, end) ? "full" : portion;
+  return portion === "half" && isLeaveDate(start) && isLeaveDate(end) && end > start ? "full" : portion;
 }
 
 export type TLeaveForm = {
   user_id: string;
   start_date: string;
   end_date: string;
-  /** The Last day the person picked, when it is not First day. Empty: Last day follows First day. */
-  chosen_end?: string;
+  /** Set only while First day is being typed: the Last day of the range that was on screen before. */
+  held_end?: string;
   portion: TLeavePortion;
   /** used when `portion` is "hours" */
   minutes: number;
@@ -195,21 +199,31 @@ export function emptyLeaveForm(today: string): TLeaveForm {
 }
 
 /**
- * First day changed. Last day equals First day until the person picks another Last day. A picked Last day
- * is kept, and gives way only while First day is past it: typing a date reports in-between values (a full
- * year before the month is typed), so the pick has to survive them.
+ * First day changed. A one-day leave takes Last day with it. The Last day of a range stays, and gives way
+ * only while First day is past it. Typing a date reports in-between values (a full year before the month is
+ * typed), so the range is held until the visit to the First day box ends.
  */
 export function withFirstDay(form: TLeaveForm, start: string): TLeaveForm {
-  const chosen = form.portion === "hours" ? "" : (form.chosen_end ?? "");
-  const end = chosen > start ? chosen : start;
-  const portion = coercePortion(form.portion, start, end);
-  return { ...form, start_date: start, end_date: end, chosen_end: chosen, portion };
+  // a half day and hours are one day: there is no range to hold
+  const range = form.end_date === form.start_date ? "" : form.end_date;
+  const held = form.portion === "full" ? form.held_end || range : "";
+  return { ...form, start_date: start, end_date: held > start ? held : start, held_end: held };
+}
+
+/** Focus left First day, or the form was sent: from here the dates on screen are the only truth. */
+export function endFirstDayEdit(form: TLeaveForm): TLeaveForm {
+  return { ...form, held_end: "" };
 }
 
 /** Last day changed by the person. */
 export function withLastDay(form: TLeaveForm, end: string): TLeaveForm {
-  const chosen = end === form.start_date ? "" : end;
-  return { ...form, end_date: end, chosen_end: chosen, portion: coercePortion(form.portion, form.start_date, end) };
+  return { ...form, end_date: end, held_end: "", portion: coercePortion(form.portion, form.start_date, end) };
+}
+
+/** Length changed by the person. */
+export function withPortion(form: TLeaveForm, portion: TLeavePortion): TLeaveForm {
+  const end = portion === "hours" || form.end_date < form.start_date ? form.start_date : form.end_date;
+  return { ...form, end_date: end, held_end: "", portion: coercePortion(portion, form.start_date, end) };
 }
 
 /** A CSV file's text, or null when it is not UTF-8. A byte order mark is dropped. */
