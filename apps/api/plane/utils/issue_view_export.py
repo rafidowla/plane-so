@@ -462,12 +462,15 @@ def _load_records(user, queryset, order_by, columns) -> list:
                 issue_id__in=ids, module__archived_at__isnull=True, module__deleted_at__isnull=True
             ).values_list("issue_id", "module__name")
         )
+    in_cycle = set()
     if "cycle" in wanted or sort_field == "issue_cycle__cycle__name":
-        cycles = dict(
-            CycleIssue.objects.filter(issue_id__in=ids, cycle__deleted_at__isnull=True).values_list(
-                "issue_id", "cycle__name"
-            )
-        )
+        for issue_id, name, archived_at, deleted_at in CycleIssue.objects.filter(issue_id__in=ids).values_list(
+            "issue_id", "cycle__name", "cycle__archived_at", "cycle__deleted_at"
+        ):
+            # The page knows an item is in an archived cycle, but it does not get that cycle's name.
+            in_cycle.add(issue_id)
+            if archived_at is None and deleted_at is None:
+                cycles[issue_id] = name
     if "link" in wanted or sort_field == "link_count":
         links = _counts(IssueLink.objects.filter(issue_id__in=ids), "issue_id")
     if "attachment_count" in wanted or sort_field == "attachment_count":
@@ -486,7 +489,9 @@ def _load_records(user, queryset, order_by, columns) -> list:
         record["assignees"] = assignees.get(issue_id, [])
         record["labels"] = labels.get(issue_id, [])
         record["modules"] = modules.get(issue_id, [])
+        record["has_modules"] = bool(record["modules"])
         record["cycle"] = cycles.get(issue_id)
+        record["has_cycle"] = issue_id in in_cycle
         record["link_count"] = links.get(issue_id)
         record["attachment_count"] = attachments.get(issue_id)
         record["sub_issues_count"] = sub_items.get(issue_id)
@@ -520,8 +525,12 @@ _SORT_KEYS = {
     # The web compares estimate keys as text.
     "estimate_point__key": (lambda r: r["estimate_key"], lambda r: r["estimate_point_id"] is None),
     "labels__name": (lambda r: _names(r["labels"]), lambda r: not r["labels"]),
-    "issue_module__module__name": (lambda r: _names(r["modules"]), lambda r: not r["modules"]),
-    "issue_cycle__cycle__name": (lambda r: r["cycle"].lower() if r["cycle"] else None, lambda r: not r["cycle"]),
+    "issue_module__module__name": (lambda r: _names(r["modules"]), lambda r: not r["has_modules"]),
+    # As on screen, an item whose cycle has no name to show sorts as blank text, not as an item with no cycle.
+    "issue_cycle__cycle__name": (
+        lambda r: (r["cycle"] or "").lower() if r["has_cycle"] else None,
+        lambda r: not r["has_cycle"],
+    ),
     "assignees__first_name": (
         lambda r: _names(first_name for _, first_name in r["assignees"]),
         lambda r: not r["assignees"],
@@ -602,9 +611,13 @@ def build_export_table(user, project, queryset, spec):
     for record in records:
         own = projects[record["project_id"]]
         record["identifier"] = own.identifier
-        # A single project's screen drops these columns when the feature is off; a mixed list blanks the cell.
-        record["cycle_shown"] = project is not None or own.cycle_view
-        record["modules_shown"] = project is not None or own.module_view
+        # The profile page hides a cycle or module where the project has that feature off; the All work items
+        # table shows it. A name that is hidden does not decide the order either.
+        if spec["source"] in PROFILE_SOURCES:
+            if not own.cycle_view:
+                record["cycle"] = None
+            if not own.module_view:
+                record["modules"] = []
         # Only points of the project's current estimate are shown on screen.
         current = own.estimate_id is not None and record["estimate_point__estimate_id"] == own.estimate_id
         record["estimate_value"] = record["estimate_point__value"] if current else None
@@ -624,8 +637,8 @@ def build_export_table(user, project, queryset, spec):
         "priority": lambda r: PRIORITY_LABELS.get(r["priority"], "None"),
         "assignee": lambda r: ", ".join(sorted((name for name, _ in r["assignees"]), key=str.lower)),
         "labels": lambda r: ", ".join(sorted(r["labels"], key=str.lower)),
-        "modules": lambda r: ", ".join(sorted(r["modules"], key=str.lower)) if r["modules_shown"] else "",
-        "cycle": lambda r: (r["cycle"] or "") if r["cycle_shown"] else "",
+        "modules": lambda r: ", ".join(sorted(r["modules"], key=str.lower)),
+        "cycle": lambda r: r["cycle"] or "",
         "start_date": lambda r: _date(r["start_date"]),
         "due_date": lambda r: _date(r["target_date"]),
         "estimate": lambda r: (

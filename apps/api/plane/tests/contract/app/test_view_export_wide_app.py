@@ -8,6 +8,7 @@
 The main question in every test: does the file ever hold a work item the matching page would not show?
 """
 
+import json
 from datetime import date
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -360,6 +361,33 @@ class TestSavedWorkspaceView:
         assert uploads == []
 
 
+class TestSavedWorkspaceViewWithUnsavedChanges:
+    def test_saved_filters_and_the_unsaved_one_on_top(self, project, create_user, member, uploads):
+        # The web sends the whole expression on screen: what the view saved, plus what was added since.
+        saved = {"and": [{"priority__in": "urgent,high"}]}
+        on_screen = {"and": [{"priority__in": "urgent,high"}, {"target_date__range": "2027-03-01,2027-03-31"}]}
+        in_march, in_may = date(2027, 3, 5), date(2027, 5, 5)
+        both = make_issue(project, "both", create_user, minutes=1, priority="high", target_date=in_march)
+        make_issue(project, "saved-only", create_user, minutes=2, priority="urgent", target_date=in_may)
+        make_issue(project, "unsaved-only", create_user, minutes=3, priority="low", target_date=in_march)
+        view = IssueView.objects.create(
+            name="Saved", workspace=project.workspace, owned_by=member, access=1, rich_filters=saved
+        )
+
+        header, rows = export_wide(
+            member,
+            project.workspace,
+            uploads,
+            source="workspace_view",
+            source_id=str(view.id),
+            filters=json.dumps(on_screen),
+        )
+
+        assert names(header, rows) == ["both"]
+        screen = page_ids(member, WORKSPACE_LIST_URL.format(slug=project.workspace.slug), filters=json.dumps(on_screen))
+        assert screen == [str(both.id)]
+
+
 class TestProfileTabs:
     @pytest.mark.parametrize("source", PROFILE)
     def test_own_profile_holds_what_the_page_holds(self, world, uploads, source):
@@ -585,10 +613,52 @@ class TestRowsFromSeveralProjects:
             "ID": f"OPEN-{hours.sequence_id}",
             "Work item": "open-theirs",
             "Estimate": "1h 30m",
-            "Cycle": "",
-            "Modules": "",
+            # The All work items table shows them even where the project has the feature off.
+            "Cycle": "Sprint off",
+            "Modules": "Module off",
         }
         assert by_name["own-mine"]["ID"].startswith("OWN-")
+
+    @pytest.mark.parametrize("source", [*BUILT_IN, "workspace_view", *PROFILE])
+    def test_cycle_and_module_of_a_project_with_the_feature_off(self, world, uploads, source):
+        mine = world.items["own-mine"]
+        Project.objects.filter(pk=mine.project_id).update(cycle_view=False, module_view=False)
+        self.put_in_cycle_and_module(mine, world.admin, "off")
+        overrides = {"source": source, "columns": ["key", "cycle", "modules"]}
+        if source == "workspace_view":
+            view = IssueView.objects.create(name="Saved", workspace=world.workspace, owned_by=world.viewer, access=1)
+            overrides["source_id"] = str(view.id)
+        elif source in PROFILE:
+            overrides["source_id"] = str(world.viewer.id)
+
+        header, rows = export_wide(world.viewer, world.workspace, uploads, **overrides)
+
+        cells = {row[1]: row[2:] for row in rows}["own-mine"]
+        # A profile page hides them per project; every All work items list shows them.
+        assert cells == (["", ""] if source in PROFILE else ["Sprint off", "Module off"])
+
+    @pytest.mark.parametrize("field", ["issue_cycle__cycle__name", "issue_module__module__name"])
+    @pytest.mark.parametrize("source", ["workspace_assigned", "profile_assigned"])
+    def test_a_hidden_name_does_not_decide_the_order(self, world, uploads, source, field):
+        # The newer item has the later name, so the name order and the created order differ.
+        first = make_issue(world.open, "name-a", world.admin, minutes=50)
+        second = make_issue(world.open, "name-b", world.admin, minutes=51)
+        for issue, name in ((first, "a"), (second, "b")):
+            assign(issue, world.viewer)
+            self.put_in_cycle_and_module(issue, world.admin, name)
+        Project.objects.filter(pk=world.open.pk).update(cycle_view=False, module_view=False)
+
+        header, rows = export_wide(
+            world.viewer,
+            world.workspace,
+            uploads,
+            source=source,
+            source_id=str(world.viewer.id),
+            order_by=field,
+        )
+
+        got = [name for name in names(header, rows) if name.startswith("name-")]
+        assert got == (["name-b", "name-a"] if source == "profile_assigned" else ["name-a", "name-b"])
 
     def test_no_query_per_project(self, world):
         columns = ["key", "estimate", "cycle", "modules", "assignee", "labels"]
@@ -647,11 +717,14 @@ class TestCalendar:
             PROJECT_LIST_URL.format(slug=project.workspace.slug, project_id=project.id),
             target_date=f"{GRID['date_from']};after,{GRID['date_to']};before",
         )
-        on_screen = keys_of(screen)
-        if show_weekends:
-            assert sorted(row[0] for row in rows) == on_screen
-        else:
-            assert set(row[0] for row in rows) < set(on_screen)
+        if not show_weekends:
+            # The screen asks for the whole grid and then draws Monday to Friday only.
+            screen = [
+                pk
+                for pk, day in Issue.objects.filter(id__in=screen).values_list("id", "target_date")
+                if day.weekday() < 5
+            ]
+        assert sorted(row[0] for row in rows) == keys_of(screen)
 
     def test_weekends_are_hidden_unless_the_request_says_otherwise(self, project, dated, member, uploads):
         header, rows = export(member, project, uploads, layout="calendar", **GRID)
@@ -799,7 +872,7 @@ def archive(project, states, create_user, member, guest):
 
 
 class TestArchivedList:
-    def test_holds_what_the_page_holds(self, project, archive, member, uploads):
+    def test_holds_what_the_page_holds_except_drafts_and_intake_items(self, project, archive, member, uploads):
         header, rows = export(member, project, uploads, source="archived", columns=["key", "assignee", "labels"])
 
         assert names(header, rows) == ["older", "old"]
@@ -857,3 +930,122 @@ class TestArchivedList:
         assert exporter.status == "failed"
         assert "permission" in exporter.reason
         assert uploads == []
+
+
+class TestArchivedCycleName:
+    """The pages have no name for an archived cycle, so the file has none either."""
+
+    def put_in_cycle(self, issue, owner, name, **fields):
+        cycle = Cycle.objects.create(name=name, project=issue.project, owned_by=owner, **fields)
+        CycleIssue.objects.create(issue=issue, cycle=cycle, project=issue.project)
+
+    @pytest.mark.parametrize("source", ["project", "workspace_all", "profile_created"])
+    def test_restricted_guest(self, world, uploads, source):
+        mine = world.items["own-mine"]
+        live = make_issue(mine.project, "own-live", world.viewer, minutes=50)
+        # On, so that only the archive can blank the cell on a profile.
+        Project.objects.filter(pk=mine.project_id).update(cycle_view=True)
+        self.put_in_cycle(mine, world.admin, "Retired sprint", archived_at=timezone.now())
+        self.put_in_cycle(live, world.admin, "Current sprint")
+
+        if source == "project":
+            header, rows = export(world.viewer, mine.project, uploads, columns=["cycle"])
+        else:
+            overrides = {"source_id": str(world.viewer.id)} if source == "profile_created" else {}
+            header, rows = export_wide(
+                world.viewer, world.workspace, uploads, source=source, columns=["cycle"], **overrides
+            )
+
+        cells = dict(zip(names(header, rows), (row[header.index("Cycle")] for row in rows)))
+        assert cells["own-mine"] == ""
+        assert cells["own-live"] == "Current sprint"
+
+    def test_member_in_the_archive(self, project, create_user, member, uploads):
+        shelved = date(2026, 3, 9)
+        old = make_issue(project, "old", create_user, minutes=1, archived_at=shelved)
+        kept = make_issue(project, "kept", create_user, minutes=2, archived_at=shelved)
+        self.put_in_cycle(old, create_user, "Retired sprint", archived_at=timezone.now())
+        self.put_in_cycle(kept, create_user, "Current sprint")
+
+        header, rows = export(member, project, uploads, source="archived", columns=["cycle"])
+
+        cells = dict(zip(names(header, rows), (row[header.index("Cycle")] for row in rows)))
+        assert cells == {"old": "", "kept": "Current sprint"}
+
+    @pytest.mark.parametrize(
+        ("order_by", "expected"),
+        [
+            # An archived cycle sorts as blank text, and an item with no cycle stays at the bottom. The web test
+            # ``screen-order.test.ts`` holds the same two orders.
+            ("issue_cycle__cycle__name", ["retired", "named", "none"]),
+            ("-issue_cycle__cycle__name", ["named", "retired", "none"]),
+        ],
+    )
+    def test_sorts_as_the_screen_does(self, project, create_user, member, uploads, order_by, expected):
+        named = make_issue(project, "named", create_user, minutes=1)
+        retired = make_issue(project, "retired", create_user, minutes=2)
+        make_issue(project, "none", create_user, minutes=3)
+        self.put_in_cycle(named, create_user, "Alpha")
+        self.put_in_cycle(retired, create_user, "Zulu", archived_at=timezone.now())
+
+        header, rows = export(member, project, uploads, order_by=order_by, columns=["key"])
+
+        assert names(header, rows) == expected
+
+
+# name -> (priority, due date). Created in this order, so the default order is the reverse.
+ORDER_ITEMS = {
+    "low-late": ("low", date(2027, 3, 20)),
+    "urgent-undated": ("urgent", None),
+    "none-early": ("none", date(2027, 3, 1)),
+    "high-mid": ("high", date(2027, 3, 10)),
+}
+ORDERS = [
+    ("-priority", ["urgent-undated", "high-mid", "low-late", "none-early"]),
+    ("target_date", ["none-early", "high-mid", "low-late", "urgent-undated"]),
+]
+
+
+class TestRowOrder:
+    """The other tests compare what is in the file. These compare the order of the rows."""
+
+    def add_items(self, projects, author, **fields):
+        items = {}
+        for minutes, (name, (priority, day)) in enumerate(ORDER_ITEMS.items()):
+            items[name] = make_issue(
+                projects[minutes % len(projects)],
+                name,
+                author,
+                minutes=minutes,
+                priority=priority,
+                target_date=day,
+                **fields,
+            )
+        return items
+
+    def key(self, issue):
+        return f"{issue.project.identifier}-{issue.sequence_id}"
+
+    @pytest.mark.parametrize(("order_by", "expected"), ORDERS)
+    @pytest.mark.parametrize("source", ["workspace_all", "profile_assigned"])
+    def test_across_projects(self, project, create_user, member, uploads, source, order_by, expected):
+        other = make_project(project.workspace, "TWO")
+        join(other, member, 15)
+        items = self.add_items([project, other], create_user)
+        for issue in items.values():
+            assign(issue, member)
+        overrides = {"source_id": str(member.id)} if source == "profile_assigned" else {}
+
+        header, rows = export_wide(
+            member, project.workspace, uploads, source=source, order_by=order_by, columns=["key"], **overrides
+        )
+
+        assert [row[0] for row in rows] == [self.key(items[name]) for name in expected]
+
+    @pytest.mark.parametrize(("order_by", "expected"), ORDERS)
+    def test_archived(self, project, create_user, member, uploads, order_by, expected):
+        items = self.add_items([project], create_user, archived_at=date(2026, 3, 9))
+
+        header, rows = export(member, project, uploads, source="archived", order_by=order_by, columns=["key"])
+
+        assert [row[0] for row in rows] == [self.key(items[name]) for name in expected]
