@@ -59,29 +59,15 @@ from plane.utils.grouper import (
     issue_queryset_grouper,
 )
 from plane.utils.guest_work_item import guest_visible_issues_q  # FORK: guest-access PSR-119
+
+# FORK: PSR-117 -- the rule moved there so the export can share it
+from plane.utils.guest_work_item import member_visible_issues_q as _visible_issues_q
 from plane.utils.time_tracking.visibility import exclude_time_request_activity  # FORK: PSR-138
 from plane.utils.issue_filters import issue_filters
 from plane.utils.order_queryset import ACTIVITY_ORDER_BY_ALLOWLIST, order_issue_queryset, sanitize_order_by
 from plane.utils.paginator import GroupedOffsetPaginator, SubGroupedOffsetPaginator
 from plane.utils.filters import ComplexFilterBackend
 from plane.utils.filters import IssueFilterSet
-
-
-def _visible_issues_q(user, prefix=""):
-    """
-    Limit to issues (reached through ``prefix``) in projects where ``user`` is an
-    active project member. Guests see only issues they created unless the
-    project enables ``guest_view_all_features``.
-
-    Use within a single ``filter()`` call so every condition shares one
-    project-member join.
-    """
-    member = f"{prefix}project__project_projectmember__"
-    return Q(**{f"{member}member": user, f"{member}is_active": True, f"{member}deleted_at__isnull": True}) & (
-        Q(**{f"{member}role__gt": ROLE.GUEST.value})
-        | Q(**{f"{prefix}project__guest_view_all_features": True})
-        | Q(**{f"{prefix}created_by": user})
-    )
 
 
 class UserLastProjectWithWorkspaceEndpoint(BaseAPIView):

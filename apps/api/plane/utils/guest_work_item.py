@@ -186,10 +186,27 @@ def guest_row_scope_q(user, annotation_name, creator_path="created_by") -> Q:
     return Q(**{annotation_name: False}) | Q(**{creator_path: user})
 
 
+def member_visible_issues_q(user, prefix="") -> Q:
+    """
+    Limit to issues (reached through ``prefix``) in projects where ``user`` is an
+    active project member. Guests see only issues they created unless the
+    project enables ``guest_view_all_features``.
+
+    Use within a single ``filter()`` call so every condition shares one
+    project-member join.
+    """
+    member = f"{prefix}project__project_projectmember__"
+    return Q(**{f"{member}member": user, f"{member}is_active": True, f"{member}deleted_at__isnull": True}) & (
+        Q(**{f"{member}role__gt": ROLE.GUEST.value})
+        | Q(**{f"{prefix}project__guest_view_all_features": True})
+        | Q(**{f"{prefix}created_by": user})
+    )
+
+
 def guest_visible_issues_q(user, project_ref="project_id", creator_path="created_by") -> Q:
     """``filter`` for a cross-project queryset: drops others' work items in projects that hide them from ``user``.
 
-    Unlike ``visible_issues_q`` (which also requires project membership) this only *removes* what a restricted
+    Unlike ``member_visible_issues_q`` (which also requires project membership) this only *removes* what a restricted
     guest may not see, so workspace admins who are not project members keep their counts. ``project_ref`` is
     the lookup to the project id and ``creator_path`` the lookup to the work item creator on the queried model.
     """

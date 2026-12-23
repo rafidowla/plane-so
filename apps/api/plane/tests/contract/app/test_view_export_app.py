@@ -918,6 +918,7 @@ SCREEN_URLS = {
     "view": "/api/workspaces/{slug}/projects/{project_id}/issues/",
     "cycle": "/api/workspaces/{slug}/projects/{project_id}/cycles/{source_id}/cycle-issues/",
     "module": "/api/workspaces/{slug}/projects/{project_id}/modules/{source_id}/issues/",
+    "archived": "/api/workspaces/{slug}/projects/{project_id}/archived-issues/",
 }
 
 
@@ -935,7 +936,7 @@ def make_source(project, source, owner):
 
 
 class TestWhoMayExportEachList:
-    @pytest.mark.parametrize("source", ["project", "cycle", "module", "view"])
+    @pytest.mark.parametrize("source", ["project", "cycle", "module", "view", "archived"])
     @pytest.mark.parametrize(
         ("workspace_role", "project_role"), [(20, 20), (15, 20), (15, 15), (15, 5), (20, 5), (5, 5)]
     )
@@ -952,7 +953,7 @@ class TestWhoMayExportEachList:
         # A workspace guest never exports, whatever the list shows.
         allowed = workspace_role != 5 and screen.status_code == status.HTTP_200_OK
         assert response.status_code == (status.HTTP_201_CREATED if allowed else status.HTTP_403_FORBIDDEN)
-        if source in ("cycle", "module"):
+        if source in ("cycle", "module", "archived"):
             assert allowed == ((workspace_role, project_role) not in [(15, 5), (5, 5)])
 
     @pytest.mark.parametrize("source", ["cycle", "module"])

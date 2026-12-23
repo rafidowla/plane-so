@@ -250,7 +250,7 @@ from .notification.base import (
     UserNotificationPreferenceEndpoint,
 )
 
-from .exporter.base import ExportIssuesEndpoint, ViewExportEndpoint
+from .exporter.base import ExportIssuesEndpoint, ViewExportEndpoint, WorkspaceViewExportEndpoint
 
 
 from .webhook.base import (

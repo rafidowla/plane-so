@@ -21,6 +21,7 @@ from plane.bgtasks.export_task import issue_export_task, view_export_task
 from plane.db.models import ExporterHistory, Project, User, Workspace
 from plane.throttles.export import ViewExportThrottle
 from plane.utils.issue_view_export import (
+    PROJECT_SOURCES,
     ExportRefused,
     check_export_access,
     check_row_cap,
@@ -126,7 +127,7 @@ def _already_running() -> Response:
 
 
 class ViewExportEndpoint(BaseAPIView):
-    """FORK: PSR-117 -- export one work item list (project, cycle, module or saved view) as shown on screen.
+    """FORK: PSR-117 -- export one project's list (all, cycle, module, saved view or archived) as shown on screen.
 
     The file appears in the person's own Exports list (``ExportIssuesEndpoint.get``).
     """
@@ -145,6 +146,10 @@ class ViewExportEndpoint(BaseAPIView):
 
     @allow_permission(allowed_roles=[ROLE.ADMIN, ROLE.MEMBER, ROLE.GUEST])
     def post(self, request, slug, project_id):
+        return self._queue_export(request, slug, project_id)
+
+    def _queue_export(self, request, slug, project_id):
+        """``project_id`` is ``None`` for a workspace-wide list."""
         try:
             try:
                 data = request.data
@@ -155,11 +160,17 @@ class ViewExportEndpoint(BaseAPIView):
             # Asked again under the lock below; asked here so a second request costs no count.
             if _export_running(request.user):
                 return _already_running()
-            check_row_cap(export_queryset(request.user, slug, project_id, spec))
+            queryset = export_queryset(request.user, slug, project_id, spec)
+            check_row_cap(queryset)
         except ExportRefused as e:
             return Response({"error": e.message}, status=e.status_code)
 
         workspace = Workspace.objects.get(slug=slug)
+        # The Exports list shows how many projects a file covers.
+        if spec["source"] in PROJECT_SOURCES:
+            projects = [str(project_id)]
+        else:
+            projects = [str(pk) for pk in queryset.values_list("project_id", flat=True).order_by().distinct()]
         with transaction.atomic():
             # Lock the person's row so two requests at the same moment cannot both start.
             # ``no_key``: rows that point at the person can still be saved while this is held.
@@ -168,11 +179,11 @@ class ViewExportEndpoint(BaseAPIView):
                 return _already_running()
             exporter = ExporterHistory.objects.create(
                 workspace=workspace,
-                project=[str(project_id)],
+                project=projects,
                 initiated_by=request.user,
                 provider=spec["provider"],
                 type="issue_exports",
-                filters={key: spec[key] for key in ("source", "source_id", "columns", "order_by", "sub_issue")},
+                filters={key: value for key, value in spec.items() if key not in ("filters", "provider")},
                 rich_filters=spec["filters"],
             )
 
@@ -185,3 +196,11 @@ class ViewExportEndpoint(BaseAPIView):
             raise
 
         return Response({"id": str(exporter.id), "status": exporter.status}, status=status.HTTP_201_CREATED)
+
+
+class WorkspaceViewExportEndpoint(ViewExportEndpoint):
+    """FORK: PSR-117 -- export a list that crosses projects: workspace views and profile tabs."""
+
+    @allow_permission(allowed_roles=[ROLE.ADMIN, ROLE.MEMBER, ROLE.GUEST], level="WORKSPACE")
+    def post(self, request, slug):
+        return self._queue_export(request, slug, None)

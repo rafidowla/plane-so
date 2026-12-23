@@ -25,6 +25,7 @@ from plane.app.permissions import ROLE, visible_relation_prefetches
 from plane.db.models import ExporterHistory, Issue, IssueComment, IssueSubscriber
 from plane.utils.exception_logger import log_exception
 from plane.utils.issue_view_export import (
+    PROJECT_SOURCES,
     ExportRefused,
     build_export_table,
     check_export_access,
@@ -263,7 +264,9 @@ def view_export_task(exporter_id: str):
     exporter.save(update_fields=["status"])
     try:
         spec = {**exporter.filters, "filters": exporter.rich_filters, "provider": exporter.provider}
-        user, slug, project_id = exporter.initiated_by, exporter.workspace.slug, exporter.project[0]
+        user, slug = exporter.initiated_by, exporter.workspace.slug
+        # A workspace-wide list has no project of its own.
+        project_id = exporter.project[0] if spec["source"] in PROJECT_SOURCES else None
 
         # A request activates the person's time zone (``TimezoneMixin``); a worker does not, and date filters
         # mean the person's days. Querysets are lazy, so everything that reads rows stays inside.
@@ -274,7 +277,8 @@ def view_export_task(exporter_id: str):
             headers, rows = build_export_table(user, project, queryset, spec)
             content = render_export_file(headers, rows, spec["provider"])
 
-        zip_buffer = create_zip_file([(export_file_name(project.identifier, spec["provider"]), content)])
+        name = project.identifier if project else slug
+        zip_buffer = create_zip_file([(export_file_name(name, spec["provider"]), content)])
         upload_to_s3(zip_buffer, exporter.workspace_id, exporter.token, slug)
     except SoftTimeLimitExceeded as e:
         # The limit can land in the middle of a query and leave the connection busy; saving needs a fresh one.

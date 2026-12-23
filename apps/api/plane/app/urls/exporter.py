@@ -4,7 +4,7 @@
 
 from django.urls import path
 
-from plane.app.views import ExportIssuesEndpoint, ViewExportEndpoint
+from plane.app.views import ExportIssuesEndpoint, ViewExportEndpoint, WorkspaceViewExportEndpoint
 
 
 urlpatterns = [
@@ -18,5 +18,11 @@ urlpatterns = [
         "workspaces/<str:slug>/projects/<uuid:project_id>/export-work-items/",
         ViewExportEndpoint.as_view(),
         name="export-work-items",
+    ),
+    # FORK: PSR-117 -- the same for lists that cross projects
+    path(
+        "workspaces/<str:slug>/export-work-items/",
+        WorkspaceViewExportEndpoint.as_view(),
+        name="export-workspace-work-items",
     ),
 ]
