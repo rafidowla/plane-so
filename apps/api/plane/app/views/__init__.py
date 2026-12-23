@@ -83,6 +83,7 @@ from .workspace.invite import (
     WorkspaceJoinEndpoint,
     UserWorkspaceInvitationsViewSet,
 )
+
 # FORK: PSR-124
 from .workspace.invite_settings import WorkspaceInviteSettingsEndpoint, WorkspaceInvitationResendEndpoint
 from .workspace.label import WorkspaceLabelsEndpoint
@@ -311,8 +312,13 @@ from .time_tracking import (
     HolidayCalendarEndpoint,
     HolidayCalendarDetailEndpoint,
     HolidayEndpoint,
+    HolidayImportEndpoint,  # FORK: holiday CSV import
     HolidayDetailEndpoint,
     MemberHolidayCalendarEndpoint,
     MemberLeaveEndpoint,
     MemberLeaveDetailEndpoint,
+    # FORK: leave requests
+    LeaveRequestEndpoint,
+    LeaveRequestReviewEndpoint,
+    LeaveRequestWithdrawEndpoint,
 )

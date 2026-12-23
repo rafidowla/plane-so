@@ -29,6 +29,9 @@ from plane.app.permissions import allow_permission, ROLE
 # Module imports
 from ..base import BaseAPIView, BaseViewSet
 
+# FORK: leave requests — leave notifications are listed next to work item ones.
+from plane.utils.time_tracking.leave import NOTIFICATION_ENTITY as LEAVE_ENTITY
+
 
 class NotificationViewSet(BaseViewSet, BasePaginator):
     model = Notification
@@ -63,7 +66,7 @@ class NotificationViewSet(BaseViewSet, BasePaginator):
 
         notifications = (
             Notification.objects.filter(workspace__slug=slug, receiver_id=request.user.id)
-            .filter(entity_name="issue")
+            .filter(entity_name__in=["issue", LEAVE_ENTITY])  # FORK: leave requests
             .annotate(is_inbox_issue=Exists(intake_issue))
             .annotate(is_intake_issue=Exists(intake_issue))
             .annotate(
@@ -127,12 +130,17 @@ class NotificationViewSet(BaseViewSet, BasePaginator):
             if WorkspaceMember.objects.filter(
                 workspace__slug=slug, member=request.user, role__lt=15, is_active=True
             ).exists():
-                notifications = notifications.none()
+                # FORK: leave requests — no work items here, but leave rows stay.
+                notifications = notifications.filter(entity_name=LEAVE_ENTITY)
             else:
                 issue_ids = Issue.objects.filter(workspace__slug=slug, created_by=request.user).values_list(
                     "pk", flat=True
                 )
                 q_filters |= Q(entity_identifier__in=issue_ids)
+
+        # FORK: leave requests — the work item type filters never hide leave rows.
+        if q_filters:
+            q_filters |= Q(entity_name=LEAVE_ENTITY)
 
         # Apply the combined Q object filters
         notifications = notifications.filter(q_filters)
@@ -275,26 +283,27 @@ class MarkAllReadNotificationViewSet(BaseViewSet):
             issue_ids = IssueSubscriber.objects.filter(workspace__slug=slug, subscriber_id=request.user.id).values_list(
                 "issue_id", flat=True
             )
-            notifications = notifications.filter(entity_identifier__in=issue_ids)
+            # FORK: leave requests — leave rows are listed under every type filter.
+            notifications = notifications.filter(Q(entity_identifier__in=issue_ids) | Q(entity_name=LEAVE_ENTITY))
 
         # Assigned Issues
         if type == "assigned":
             issue_ids = IssueAssignee.objects.filter(workspace__slug=slug, assignee_id=request.user.id).values_list(
                 "issue_id", flat=True
             )
-            notifications = notifications.filter(entity_identifier__in=issue_ids)
+            notifications = notifications.filter(Q(entity_identifier__in=issue_ids) | Q(entity_name=LEAVE_ENTITY))
 
         # Created issues
         if type == "created":
             if WorkspaceMember.objects.filter(
                 workspace__slug=slug, member=request.user, role__lt=15, is_active=True
             ).exists():
-                notifications = Notification.objects.none()
+                notifications = notifications.filter(entity_name=LEAVE_ENTITY)
             else:
                 issue_ids = Issue.objects.filter(workspace__slug=slug, created_by=request.user).values_list(
                     "pk", flat=True
                 )
-                notifications = notifications.filter(entity_identifier__in=issue_ids)
+                notifications = notifications.filter(Q(entity_identifier__in=issue_ids) | Q(entity_name=LEAVE_ENTITY))
 
         updated_notifications = []
         for notification in notifications:

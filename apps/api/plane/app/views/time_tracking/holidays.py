@@ -11,6 +11,8 @@ per-person calendar assignment. Everything is under ``/api/workspaces/<slug>/tim
   the default can't be un-defaulted directly, nor deleted while other calendars exist.
 * ``holiday-calendars/<id>/holidays/`` — ``GET`` (``?year=``) / ``POST``;
   ``.../holidays/<hid>/`` — ``PATCH`` / ``DELETE``.
+* ``holiday-calendars/<id>/import/`` — ``POST {csv, confirm}`` (as creating a holiday). A preview
+  writes nothing; a confirm adds every new date or nothing, and skips dates already there.
 * ``members/<user_id>/holiday-calendar/`` — ``PUT {calendar_id | null}`` (null = the default).
 
 Holidays only reduce Expected hours (``plane.utils.time_tracking.days_off``). Every write is
@@ -22,7 +24,7 @@ import uuid
 from datetime import date
 
 # Django imports
-from django.db import transaction
+from django.db import IntegrityError, transaction
 
 # Third party imports
 from rest_framework import status
@@ -41,7 +43,7 @@ from plane.db.models import (
     Workspace,
     WorkspaceMember,
 )
-from plane.utils.time_tracking import audit
+from plane.utils.time_tracking import audit, holiday_import
 from plane.utils.time_tracking.timer import TimeTrackingError
 
 MAX_CALENDAR_NAME = 100
@@ -358,6 +360,72 @@ class HolidayEndpoint(BaseAPIView):
         except TimeTrackingError as exc:
             return Response(exc.payload, status=exc.status_code)
         return Response(holiday_out(holiday), status=status.HTTP_201_CREATED)
+
+
+class HolidayImportEndpoint(BaseAPIView):
+    """FORK: ``POST holiday-calendars/<id>/import/`` — preview, then confirm, a holiday CSV."""
+
+    @allow_permission([ROLE.ADMIN], level="WORKSPACE")
+    @allow_workspace_super_admin
+    def post(self, request, slug, calendar_id):
+        workspace = Workspace.objects.only("id").get(slug=slug)
+        try:
+            confirm = request.data.get("confirm", False)
+            if not isinstance(confirm, bool):
+                raise refuse("invalid_confirm", "confirm must be true or false.")
+            rows, errors = holiday_import.parse(request.data.get("csv"))
+            with transaction.atomic():
+                calendars = HolidayCalendar.objects.filter(workspace_id=workspace.id, pk=calendar_id)
+                calendar = (calendars.select_for_update() if confirm else calendars).first()
+                if calendar is None:
+                    raise not_found()
+                existing = set(
+                    Holiday.objects.filter(calendar=calendar, date__in=[r["date"] for r in rows]).values_list(
+                        "date", flat=True
+                    )
+                )
+                result = {
+                    "to_add": [r for r in rows if r["date"] not in existing],
+                    "skipped": [r for r in rows if r["date"] in existing],
+                    "errors": errors,
+                }
+                if not confirm:
+                    return Response(result, status=status.HTTP_200_OK)
+                if errors:
+                    return Response(
+                        {
+                            "error": "Fix the rows with errors, then import again. Nothing was added.",
+                            "code": "import_has_errors",
+                            "errors": errors,
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                holidays = Holiday.objects.bulk_create(
+                    [
+                        Holiday(
+                            calendar=calendar,
+                            date=r["date"],
+                            name=r["name"],
+                            portion=r["portion"],
+                            created_by_id=request.user.id,
+                        )
+                        for r in result["to_add"]
+                    ]
+                )
+                audit.record_many(
+                    workspace.id,
+                    request.user,
+                    TimeTrackingAuditTarget.HOLIDAY,
+                    TimeTrackingAuditAction.CREATE,
+                    [(h.id, holiday_state(h)) for h in holidays],
+                )
+        except TimeTrackingError as exc:
+            return Response(exc.payload, status=exc.status_code)
+        except IntegrityError:
+            # A holiday was added or moved onto one of these dates at the same moment.
+            exc = refuse("duplicate_date", "The calendar changed during the import. Preview the file again.")
+            return Response(exc.payload, status=exc.status_code)
+        return Response(result, status=status.HTTP_201_CREATED)
 
 
 class HolidayDetailEndpoint(BaseAPIView):

@@ -53,7 +53,15 @@ from .holidays import (
     HolidayCalendarEndpoint,
     HolidayCalendarDetailEndpoint,
     HolidayEndpoint,
+    HolidayImportEndpoint,  # FORK: holiday CSV import
     HolidayDetailEndpoint,
     MemberHolidayCalendarEndpoint,
 )
 from .leave import MemberLeaveEndpoint, MemberLeaveDetailEndpoint
+
+# FORK: leave requests
+from .leave_requests import (
+    LeaveRequestEndpoint,
+    LeaveRequestReviewEndpoint,
+    LeaveRequestWithdrawEndpoint,
+)

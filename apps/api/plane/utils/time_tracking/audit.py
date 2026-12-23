@@ -50,6 +50,25 @@ def setting_state(setting):
     return state(setting, SETTING_FIELDS)
 
 
+def record_many(workspace_id, actor, target_type, action, items):
+    """FORK: holiday import — ``record`` for many new rows in one query. ``items``: ``(target_id, after)``."""
+    from plane.db.models import TimeTrackingAuditLog
+
+    TimeTrackingAuditLog.objects.bulk_create(
+        [
+            TimeTrackingAuditLog(
+                workspace_id=workspace_id,
+                actor_id=getattr(actor, "pk", actor),
+                target_type=target_type,
+                target_id=target_id,
+                action=action,
+                after=after,
+            )
+            for target_id, after in items
+        ]
+    )
+
+
 def record(workspace_id, actor, target_type, target_id, action, before=None, after=None):
     """Write one audit row. ``actor`` None (or anonymous) = the system."""
     from plane.db.models import TimeTrackingAuditLog

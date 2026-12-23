@@ -46,10 +46,15 @@ from plane.app.views import (
     HolidayCalendarEndpoint,
     HolidayCalendarDetailEndpoint,
     HolidayEndpoint,
+    HolidayImportEndpoint,  # FORK: holiday CSV import
     HolidayDetailEndpoint,
     MemberHolidayCalendarEndpoint,
     MemberLeaveEndpoint,
     MemberLeaveDetailEndpoint,
+    # FORK: leave requests
+    LeaveRequestEndpoint,
+    LeaveRequestReviewEndpoint,
+    LeaveRequestWithdrawEndpoint,
     # FORK: time-tracking-v2 S7 — estimate accuracy report
     EstimateAccuracyEndpoint,
 )
@@ -283,6 +288,12 @@ urlpatterns = [
         HolidayEndpoint.as_view(),
         name="time-holidays",
     ),
+    # FORK: holiday CSV import
+    path(
+        "workspaces/<str:slug>/time/holiday-calendars/<uuid:calendar_id>/import/",
+        HolidayImportEndpoint.as_view(),
+        name="time-holiday-import",
+    ),
     path(
         "workspaces/<str:slug>/time/holiday-calendars/<uuid:calendar_id>/holidays/<uuid:holiday_id>/",
         HolidayDetailEndpoint.as_view(),
@@ -302,5 +313,21 @@ urlpatterns = [
         "workspaces/<str:slug>/time/leave/<uuid:leave_id>/",
         MemberLeaveDetailEndpoint.as_view(),
         name="time-leave-detail",
+    ),
+    # FORK: leave requests
+    path(
+        "workspaces/<str:slug>/time/leave-requests/",
+        LeaveRequestEndpoint.as_view(),
+        name="time-leave-requests",
+    ),
+    path(
+        "workspaces/<str:slug>/time/leave-requests/<uuid:leave_id>/review/",
+        LeaveRequestReviewEndpoint.as_view(),
+        name="time-leave-request-review",
+    ),
+    path(
+        "workspaces/<str:slug>/time/leave-requests/<uuid:leave_id>/withdraw/",
+        LeaveRequestWithdrawEndpoint.as_view(),
+        name="time-leave-request-withdraw",
     ),
 ]
