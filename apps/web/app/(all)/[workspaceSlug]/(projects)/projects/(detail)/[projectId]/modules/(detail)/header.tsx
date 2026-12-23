@@ -8,7 +8,13 @@ import { useCallback, useRef, useState } from "react";
 import { observer } from "mobx-react";
 import { useParams } from "next/navigation";
 // icons
-import { BarOutline, ModuleOutline, PreferencesOutline, RightSidePaneOutline } from "@makeplane/propel/icons";
+import {
+  AddOutline,
+  BarOutline,
+  ModuleOutline,
+  PreferencesOutline,
+  RightSidePaneOutline,
+} from "@makeplane/propel/icons";
 // plane imports
 import {
   EIssueFilterType,
@@ -219,13 +225,14 @@ export const ModuleIssuesHeader = observer(function ModuleIssuesHeader() {
               />
             </FiltersDropdown>
             {/* FORK: PSR-117 */}
-            <ExportViewButton source="module" sourceId={moduleId} issuesFilter={issuesFilter} />
+            <ExportViewButton source="module" sourceId={moduleId} iconBelow="5xl" issuesFilter={issuesFilter} />
           </div>
 
           {canUserCreateIssue ? (
             <>
               <div className="hidden md:block">
-                <span className="hidden @4xl:flex">
+                {/* FORK: PSR-117 -- icons on narrow headers, to make room for the export button */}
+                <span className="hidden @5xl:flex">
                   <Button
                     variant="secondary"
                     size="md"
@@ -234,7 +241,7 @@ export const ModuleIssuesHeader = observer(function ModuleIssuesHeader() {
                     onClick={() => setAnalyticsModal(true)}
                   />
                 </span>
-                <span className="@4xl:hidden">
+                <span className="@5xl:hidden">
                   <IconButton
                     variant="secondary"
                     size="md"
@@ -245,15 +252,28 @@ export const ModuleIssuesHeader = observer(function ModuleIssuesHeader() {
                 </span>
               </div>
               <div className="hidden sm:flex">
-                <Button
-                  variant="primary"
-                  size="md"
-                  stretch="auto"
-                  label="Add work item"
-                  onClick={() => {
-                    toggleCreateIssueModal(true, EIssuesStoreType.MODULE);
-                  }}
-                />
+                <span className="hidden @4xl:flex">
+                  <Button
+                    variant="primary"
+                    size="md"
+                    stretch="auto"
+                    label="Add work item"
+                    onClick={() => {
+                      toggleCreateIssueModal(true, EIssuesStoreType.MODULE);
+                    }}
+                  />
+                </span>
+                <span className="@4xl:hidden">
+                  <IconButton
+                    variant="primary"
+                    size="md"
+                    icon={<Icon icon={AddOutline} />}
+                    aria-label="Add work item"
+                    onClick={() => {
+                      toggleCreateIssueModal(true, EIssuesStoreType.MODULE);
+                    }}
+                  />
+                </span>
               </div>
             </>
           ) : (

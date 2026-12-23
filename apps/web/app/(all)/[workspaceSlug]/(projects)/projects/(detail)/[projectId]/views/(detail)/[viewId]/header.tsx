@@ -269,13 +269,13 @@ export const ProjectViewIssuesHeader = observer(function ProjectViewIssuesHeader
           )}
           {/* FORK: PSR-117 */}
           <div className="hidden md:block">
-            <ExportViewButton source="view" sourceId={viewId} issuesFilter={issuesFilter} />
+            <ExportViewButton source="view" sourceId={viewId} iconBelow="4xl" issuesFilter={issuesFilter} />
           </div>
         </>
         {canUserCreateIssue && (
           <>
-            {/* the labelled button needs more room than a phone header has, so it is an icon button below md */}
-            <div className="hidden md:block">
+            {/* FORK: PSR-117 -- the labelled button needs more room than a narrow header has, so it is an icon button there */}
+            <div className="hidden @4xl:block">
               <Button
                 variant="primary"
                 size="md"
@@ -286,7 +286,7 @@ export const ProjectViewIssuesHeader = observer(function ProjectViewIssuesHeader
                 }}
               />
             </div>
-            <div className="md:hidden">
+            <div className="@4xl:hidden">
               <IconButton
                 variant="primary"
                 size="md"

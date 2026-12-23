@@ -9,7 +9,9 @@ import { useState } from "react";
 import { observer } from "mobx-react";
 import { useParams } from "next/navigation";
 import { Button } from "@makeplane/propel/elements/button";
+import { IconButton } from "@makeplane/propel/elements/icon-button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@makeplane/propel/components/menu";
+import { ExportOutline } from "@makeplane/propel/icons";
 // plane imports
 import { EUserPermissions, EUserPermissionsLevel } from "@plane/constants";
 import { useTranslation } from "@plane/i18n";
@@ -36,10 +38,18 @@ import { waitForExport } from "./wait-for-export";
 
 const viewExportService = new ViewExportService();
 
+/** Header widths below which the button is an icon. Whole class names, so Tailwind finds them. */
+const ICON_BELOW = {
+  "4xl": { icon: "flex @4xl:hidden", text: "hidden @4xl:flex" },
+  "5xl": { icon: "flex @5xl:hidden", text: "hidden @5xl:flex" },
+} as const;
+
 type Props = {
   source: TViewExportSource;
   /** The cycle, module, view or person. Not used for the project, archive and built-in workspace lists. */
   sourceId?: string;
+  /** For crowded headers: show an icon when the header is narrower than this. */
+  iconBelow?: keyof typeof ICON_BELOW;
   /** The filter store of the page's list. */
   issuesFilter: {
     issueFilters: IIssueFilters | undefined;
@@ -48,7 +58,7 @@ type Props = {
 };
 
 export const ExportViewButton = observer(function ExportViewButton(props: Props) {
-  const { source, sourceId, issuesFilter } = props;
+  const { source, sourceId, iconBelow, issuesFilter } = props;
   // router
   const router = useAppRouter();
   const { workspaceSlug: routerWorkspaceSlug, projectId: routerProjectId } = useParams();
@@ -156,26 +166,46 @@ export const ExportViewButton = observer(function ExportViewButton(props: Props)
     }
   };
 
-  return (
+  const renderMenu = (trigger: React.ReactElement) => (
     <Menu>
-      <MenuTrigger
-        render={
-          <Button
-            variant="secondary"
-            size="md"
-            stretch="auto"
-            type="button"
-            disabled={isRequesting}
-            aria-label={t("view_export.label")}
-          >
-            {t("export")}
-          </Button>
-        }
-      />
+      <MenuTrigger render={trigger} />
       <MenuContent side="bottom" align="end">
         <MenuItem label="CSV" onClick={() => void handleExport("csv")} />
         <MenuItem label="Excel" onClick={() => void handleExport("xlsx")} />
       </MenuContent>
     </Menu>
+  );
+
+  const textMenu = renderMenu(
+    <Button
+      variant="secondary"
+      size="md"
+      stretch="auto"
+      type="button"
+      disabled={isRequesting}
+      aria-label={t("view_export.label")}
+    >
+      {t("export")}
+    </Button>
+  );
+  if (!iconBelow) return textMenu;
+
+  return (
+    <>
+      <span className={ICON_BELOW[iconBelow].text}>{textMenu}</span>
+      <span className={ICON_BELOW[iconBelow].icon}>
+        {renderMenu(
+          <IconButton
+            variant="secondary"
+            size="md"
+            type="button"
+            disabled={isRequesting}
+            aria-label={t("view_export.label")}
+          >
+            <ExportOutline className="size-4" />
+          </IconButton>
+        )}
+      </span>
+    </>
   );
 });

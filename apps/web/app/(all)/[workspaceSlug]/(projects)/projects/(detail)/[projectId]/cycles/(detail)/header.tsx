@@ -8,7 +8,13 @@ import { useCallback, useRef, useState } from "react";
 import { observer } from "mobx-react";
 import { useParams } from "next/navigation";
 // icons
-import { BarOutline, CyclesOutline, PreferencesOutline, RightSidePaneOutline } from "@makeplane/propel/icons";
+import {
+  AddOutline,
+  BarOutline,
+  CyclesOutline,
+  PreferencesOutline,
+  RightSidePaneOutline,
+} from "@makeplane/propel/icons";
 // plane imports
 import {
   CYCLE_STATUS,
@@ -226,11 +232,17 @@ export const CycleIssuesHeader = observer(function CycleIssuesHeader() {
               />
             </FiltersDropdown>
             {/* FORK: PSR-117 */}
-            <ExportViewButton source="cycle" sourceId={cycleId?.toString()} issuesFilter={issuesFilter} />
+            <ExportViewButton
+              source="cycle"
+              sourceId={cycleId?.toString()}
+              iconBelow="5xl"
+              issuesFilter={issuesFilter}
+            />
 
             {canUserCreateIssue && (
               <>
-                <span className="hidden @4xl:flex">
+                {/* FORK: PSR-117 -- icons on narrow headers, to make room for the export button */}
+                <span className="hidden @5xl:flex">
                   <Button
                     variant="secondary"
                     size="md"
@@ -239,7 +251,7 @@ export const CycleIssuesHeader = observer(function CycleIssuesHeader() {
                     onClick={() => setAnalyticsModal(true)}
                   />
                 </span>
-                <span className="@4xl:hidden">
+                <span className="@5xl:hidden">
                   <IconButton
                     variant="secondary"
                     size="md"
@@ -249,15 +261,30 @@ export const CycleIssuesHeader = observer(function CycleIssuesHeader() {
                   />
                 </span>
                 {!isCompletedCycle && (
-                  <Button
-                    variant="primary"
-                    size="md"
-                    stretch="auto"
-                    label={t("issue.add.label")}
-                    onClick={() => {
-                      toggleCreateIssueModal(true, EIssuesStoreType.CYCLE);
-                    }}
-                  />
+                  <>
+                    <span className="hidden @4xl:flex">
+                      <Button
+                        variant="primary"
+                        size="md"
+                        stretch="auto"
+                        label={t("issue.add.label")}
+                        onClick={() => {
+                          toggleCreateIssueModal(true, EIssuesStoreType.CYCLE);
+                        }}
+                      />
+                    </span>
+                    <span className="@4xl:hidden">
+                      <IconButton
+                        variant="primary"
+                        size="md"
+                        icon={<Icon icon={AddOutline} />}
+                        aria-label={t("issue.add.label")}
+                        onClick={() => {
+                          toggleCreateIssueModal(true, EIssuesStoreType.CYCLE);
+                        }}
+                      />
+                    </span>
+                  </>
                 )}
               </>
             )}
