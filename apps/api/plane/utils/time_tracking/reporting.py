@@ -24,7 +24,8 @@ Expected.
 
 **Holidays and leave** (FORK: time-tracking-v2 holidays/leave, PSR-122) reduce Expected only:
 on a tracked working day ``off_fraction = min(1, holiday_fraction + leave_fraction)`` and the
-day expects ``per_day * (1 - off_fraction)`` (see ``days_off``). They never block logging;
+day expects ``per_day * (1 - off_fraction)``, less any approved leave in hours, never below 0
+(see ``days_off``). They never block logging;
 time logged on an off day counts in Logged as usual.
 """
 
@@ -300,15 +301,31 @@ def expected_calendar(workspace_id, setting, user_ids, start, end):
                 continue
             entry = user_off.get(d)
             fraction = days_off_util.off_fraction(entry) if entry else 0
-            days[uid][d] = per_day * (1 - fraction)
-            if fraction > 0:
+            leave_minutes = entry.leave_minutes if entry else 0
+            # Holiday + leave never remove more than the day expects.
+            removed = min(per_day, per_day * fraction + leave_minutes)
+            days[uid][d] = per_day - removed
+            if fraction > 0 or leave_minutes > 0:
                 off[uid][d] = entry
-                off_minutes[uid][d] = per_day * fraction
+                off_minutes[uid][d] = removed
     return ExpectedCalendar(days=days, off=off, off_minutes=off_minutes), tracked, overrides
 
 
 def is_working_day(setting, day):
     return day.isoweekday() in set(setting.work_days or [])
+
+
+def day_capacity(workspace_id, setting, user_id, day):
+    """``(per_day, available)`` exact minutes for one person on ``day``.
+
+    ``available`` is what the day expects after holidays and before leave: 0 when it is not a
+    working day, the person is not tracked, or it is a full holiday.
+    """
+    per_day = per_day_minutes(setting, capacity_overrides(workspace_id, [user_id]).get(user_id))
+    if not is_working_day(setting, day) or day not in tracked_days_many(workspace_id, [user_id], day, day)[user_id]:
+        return per_day, Fraction(0)
+    entry = days_off_util.days_off_many(workspace_id, [user_id], day, day)[user_id].get(day)
+    return per_day, per_day * (1 - (entry.holiday_fraction if entry else 0))
 
 
 def minutes(value):

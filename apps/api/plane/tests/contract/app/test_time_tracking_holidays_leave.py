@@ -532,6 +532,17 @@ class TestLeave:
             "note",
             "created_by",
             "created_at",
+            # leave requests
+            "minutes",
+            "leave_type",
+            "status",
+            "requested_by",
+            "reviewed_by",
+            "reviewed_by_name",
+            "reviewed_at",
+            "review_note",
+            "can_review",
+            "can_withdraw",
         }
         assert r.data["user_id"] == str(m.id) and r.data["display_name"] == m.display_name
         assert r.data["portion"] == "full" and r.data["note"] == "Trip"
@@ -650,6 +661,10 @@ class TestLeave:
             "end_date": "2026-10-05",
             "portion": "full",
             "note": "a",
+            "minutes": None,
+            "leave_type": "other",
+            "status": "approved",
+            "review_note": "",
         }
         assert rows[1].before["note"] == "a" and rows[1].after["note"] == "b"
         assert rows[2].before["note"] == "b"
@@ -675,7 +690,7 @@ class TestExpectedReduction:
         assert data["tiles"]["expected_minutes"] == 40 * H - DAY
         assert data["tiles"]["off_minutes"] == DAY
         assert data["user"]["days_off"] == [
-            {"date": OCT[2], "kind": "holiday", "portion": "full", "label": "Founders Day"}
+            {"date": OCT[2], "kind": "holiday", "portion": "full", "label": "Founders Day", "minutes": None}
         ]
         by_day = {str(p["date"]): p for p in data["series"]}
         assert by_day["2026-10-02"]["expected_minutes"] == 0
@@ -690,7 +705,9 @@ class TestExpectedReduction:
         data = one_person_expected(s2, m)
         assert data["tiles"]["expected_minutes"] == 40 * H - DAY // 2
         assert data["tiles"]["off_minutes"] == DAY // 2
-        assert data["user"]["days_off"] == [{"date": OCT[2], "kind": "holiday", "portion": "half", "label": "Half Day"}]
+        assert data["user"]["days_off"] == [
+            {"date": OCT[2], "kind": "holiday", "portion": "half", "label": "Half Day", "minutes": None}
+        ]
 
     def test_full_leave(self, s2):
         m = make_user(s2["workspace"], 15, "M")
@@ -699,8 +716,8 @@ class TestExpectedReduction:
         assert data["tiles"]["expected_minutes"] == 40 * H - 2 * DAY
         assert data["tiles"]["off_minutes"] == 2 * DAY
         assert data["user"]["days_off"] == [
-            {"date": OCT[5], "kind": "leave", "portion": "full", "label": "Wedding"},
-            {"date": OCT[6], "kind": "leave", "portion": "full", "label": "Wedding"},
+            {"date": OCT[5], "kind": "leave", "portion": "full", "label": "Wedding", "minutes": None},
+            {"date": OCT[6], "kind": "leave", "portion": "full", "label": "Wedding", "minutes": None},
         ]
 
     def test_half_leave_without_a_note_is_labelled_leave(self, s2):
@@ -708,7 +725,9 @@ class TestExpectedReduction:
         add_leave(s2, m, OCT[5], portion="half")
         data = one_person_expected(s2, m)
         assert data["tiles"]["expected_minutes"] == 40 * H - DAY // 2
-        assert data["user"]["days_off"] == [{"date": OCT[5], "kind": "leave", "portion": "half", "label": "Leave"}]
+        assert data["user"]["days_off"] == [
+            {"date": OCT[5], "kind": "leave", "portion": "half", "label": "Leave", "minutes": None}
+        ]
 
     def test_holiday_plus_half_leave_is_capped_at_a_full_day(self, s2):
         cal = make_calendar(s2)
@@ -724,10 +743,10 @@ class TestExpectedReduction:
         assert data["tiles"]["expected_minutes"] == 40 * H - 3 * DAY
         assert data["tiles"]["off_minutes"] == 3 * DAY
         assert data["user"]["days_off"] == [
-            {"date": OCT[2], "kind": "both", "portion": "full", "label": "Fri Off + leave"},
-            {"date": OCT[5], "kind": "both", "portion": "full", "label": "Mon Half + leave"},
-            {"date": OCT[6], "kind": "leave", "portion": "half", "label": "Dentist"},
-            {"date": OCT[7], "kind": "holiday", "portion": "half", "label": "Wed Half"},
+            {"date": OCT[2], "kind": "both", "portion": "full", "label": "Fri Off + leave", "minutes": None},
+            {"date": OCT[5], "kind": "both", "portion": "full", "label": "Mon Half + leave", "minutes": None},
+            {"date": OCT[6], "kind": "leave", "portion": "half", "label": "Dentist", "minutes": None},
+            {"date": OCT[7], "kind": "holiday", "portion": "half", "label": "Wed Half", "minutes": None},
         ]
 
     def test_two_halves_of_one_day_never_exceed_the_day(self, s2):
@@ -860,6 +879,7 @@ class TestTimesheetAndCsv:
             "kind": "holiday",
             "portion": "full",
             "label": "Tuesday Holiday",
+            "minutes": None,
         }
         assert days["2026-10-07"]["expected_minutes"] == DAY // 2
         assert days["2026-10-07"]["off"]["kind"] == "leave" and days["2026-10-07"]["off"]["portion"] == "half"

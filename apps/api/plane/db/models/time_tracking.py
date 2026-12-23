@@ -638,6 +638,28 @@ class MemberHolidayCalendar(BaseModel):
         return f"{self.user_id} -> {self.calendar_id}"
 
 
+class LeavePortion(models.TextChoices):
+    """Leave can also be a number of hours; holidays stay full or half (``DayPortion``)."""
+
+    FULL = "full", "Full day"
+    HALF = "half", "Half day"
+    HOURS = "hours", "Hours"
+
+
+class LeaveType(models.TextChoices):
+    VACATION = "vacation", "Vacation"
+    SICK = "sick", "Sick"
+    PERSONAL = "personal", "Personal"
+    OTHER = "other", "Other"
+
+
+class LeaveStatus(models.TextChoices):
+    PENDING = "pending", "Pending"
+    APPROVED = "approved", "Approved"
+    REJECTED = "rejected", "Rejected"
+    WITHDRAWN = "withdrawn", "Withdrawn"
+
+
 class MemberLeave(BaseModel):
     """A person's leave: an inclusive date range, full days or one half day."""
 
@@ -645,7 +667,29 @@ class MemberLeave(BaseModel):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="time_leaves")
     start_date = models.DateField()
     end_date = models.DateField()
-    portion = models.CharField(max_length=4, choices=DayPortion.choices, default=DayPortion.FULL)
+    portion = models.CharField(max_length=5, choices=LeavePortion.choices, default=LeavePortion.FULL)
+    # Only for ``portion == hours``: how many minutes of that one day are off.
+    minutes = models.PositiveIntegerField(null=True, blank=True)
+    leave_type = models.CharField(max_length=10, choices=LeaveType.choices, default=LeaveType.OTHER)
+    # Only APPROVED leave lowers expected hours. The default is pending on purpose, so no code
+    # path can approve leave by leaving the field out; every create sets it explicitly.
+    status = models.CharField(max_length=10, choices=LeaveStatus.choices, default=LeaveStatus.PENDING)
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="time_leaves_requested",
+    )
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="time_leaves_reviewed",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_note = models.CharField(max_length=500, blank=True, default="")
     note = models.CharField(max_length=500, blank=True, default="")
 
     class Meta:
@@ -658,6 +702,19 @@ class MemberLeave(BaseModel):
         ]
         constraints = [
             models.CheckConstraint(condition=models.Q(end_date__gte=models.F("start_date")), name="member_leave_range"),
+            # minutes if and only if portion is hours, and an hours row covers one day.
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        portion=LeavePortion.HOURS,
+                        minutes__isnull=False,
+                        minutes__gt=0,
+                        start_date=models.F("end_date"),
+                    )
+                    | (~models.Q(portion=LeavePortion.HOURS) & models.Q(minutes__isnull=True))
+                ),
+                name="member_leave_hours_shape",
+            ),
         ]
 
     def __str__(self):

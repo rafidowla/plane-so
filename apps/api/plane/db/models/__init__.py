@@ -135,6 +135,9 @@ from .time_tracking import (
     Holiday,
     MemberHolidayCalendar,
     MemberLeave,
+    LeavePortion,
+    LeaveStatus,
+    LeaveType,
 )
 
 # FORK: PSR-125 -- workspace audit log

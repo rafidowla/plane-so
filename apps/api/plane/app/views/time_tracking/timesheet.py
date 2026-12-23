@@ -3,6 +3,7 @@
 # See the LICENSE file for details.
 
 # Django imports
+from django.db import transaction
 from django.utils import timezone
 
 # Third party imports
@@ -14,6 +15,7 @@ from plane.app.views.base import BaseViewSet
 from plane.app.permissions import ROLE, allow_permission
 from plane.app.serializers import TimesheetSerializer
 from plane.utils.time_tracking import limits  # FORK: time-tracking-v2 S3
+from plane.utils.time_tracking.leave import lock_membership  # FORK: leave requests
 from plane.db.models import (
     WorkspaceMember,
     Timesheet,
@@ -46,10 +48,7 @@ class TimesheetViewSet(BaseViewSet):
 
     def get_queryset(self):
         return (
-            super()
-            .get_queryset()
-            .filter(workspace__slug=self.kwargs.get("slug"))
-            .select_related("user", "reviewed_by")
+            super().get_queryset().filter(workspace__slug=self.kwargs.get("slug")).select_related("user", "reviewed_by")
         )
 
     @allow_permission(allowed_roles=[ROLE.ADMIN, ROLE.MEMBER, ROLE.GUEST], level="WORKSPACE")
@@ -107,6 +106,7 @@ class TimesheetViewSet(BaseViewSet):
         return Response(TimesheetSerializer(timesheet).data, status=status.HTTP_200_OK)
 
     @allow_permission(allowed_roles=[ROLE.ADMIN], level="WORKSPACE")
+    @transaction.atomic  # FORK: leave requests — see lock_membership below
     def review(self, request, slug, pk):
         """Approve or reject a submitted timesheet (PM/admin only)."""
         # FORK: time-tracking-v2 S3 — weekly approval is opt-in per workspace (off by default).
@@ -120,6 +120,9 @@ class TimesheetViewSet(BaseViewSet):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         timesheet = self.get_queryset().get(pk=pk)
+        # FORK: leave requests — approving a week locks its leave, so share the leave writers' lock.
+        lock_membership(timesheet.workspace_id, timesheet.user_id)
+        timesheet.refresh_from_db()
         worklogs = IssueWorklog.objects.filter(timesheet_id=timesheet.id)
         if action == "approve":
             timesheet.status = TimesheetStatus.APPROVED
