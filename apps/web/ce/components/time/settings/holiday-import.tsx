@@ -5,14 +5,14 @@
  */
 // FORK: Push 3 — add many holidays to one list from a CSV file: choose, preview, then confirm. The server
 // reads the file; nothing is saved until the preview has no errors and the person confirms.
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { mutate } from "swr";
 import { Button } from "@makeplane/propel/components/button";
 import { setToast } from "@plane/blocks/toast";
 import { timeTrackingService } from "@/plane-web/services/time-tracking.service";
 import { refreshLeaveData } from "../leave/leave-keys";
 import { ErrorLine, TD_CLASS, TH_CLASS } from "./holiday-controls";
-import { decodeCsv, holidayErrorMessage, portionLabel } from "./holidays-utils";
+import { decodeCsv, hasServerAnswer, holidayErrorMessage, portionLabel } from "./holidays-utils";
 import type { THolidayCalendar, THolidayImportError, THolidayImportResult } from "./types";
 
 const MAX_BYTES = 256 * 1024;
@@ -30,6 +30,7 @@ export function HolidayImport({ workspaceSlug, calendar, onImported }: Props) {
   const [rowErrors, setRowErrors] = useState<THolidayImportError[]>([]);
   const [error, setError] = useState<{ code?: string; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
 
   const reset = () => {
     setFileName("");
@@ -82,13 +83,23 @@ export function HolidayImport({ workspaceSlug, calendar, onImported }: Props) {
       const result = await timeTrackingService.importHolidays(workspaceSlug, calendar.id, { csv, confirm: true });
       await Promise.all([refreshHolidays(), refreshLeaveData(workspaceSlug)]);
       if (result.to_add[0]) onImported(Number(result.to_add[0].date.slice(0, 4)));
-      setToast({ type: "success", title: `Added ${holidayCount(result.to_add.length)}`, message: calendar.name });
+      // nothing to add: an earlier send saved them, or someone else did
+      if (result.to_add.length === 0) {
+        setToast({ type: "info", title: "No new holidays", message: "These dates are already in the list." });
+      } else {
+        setToast({ type: "success", title: `Added ${holidayCount(result.to_add.length)}`, message: calendar.name });
+      }
       reset();
       setOpen(false);
     } catch (err) {
-      fail(err);
+      if (hasServerAnswer(err)) fail(err);
+      else
+        setError({
+          message: "We could not confirm that the holidays were added. Check the list before you try again.",
+        });
       // the answer may have been lost after the server saved the rows
       void refreshHolidays();
+      void refreshLeaveData(workspaceSlug);
     } finally {
       setBusy(false);
     }
@@ -129,27 +140,41 @@ export function HolidayImport({ workspaceSlug, calendar, onImported }: Props) {
         </pre>
       </div>
 
-      <label className="flex flex-col gap-1">
+      <div className="flex flex-col gap-1">
         <span className="text-xs font-medium text-secondary">CSV file (up to 500 rows)</span>
-        <input
-          type="file"
-          accept=".csv,text/csv"
-          data-testid="holiday-import-file"
-          disabled={busy}
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            // empty the box, so choosing the same file name again (after fixing it) counts as a change
-            e.target.value = "";
-            if (file) void choose(file);
-          }}
-          className="text-sm file:text-sm max-w-full text-secondary file:mr-2 file:cursor-pointer file:rounded-md file:border file:border-subtle file:bg-layer-2 file:px-3 file:py-1 file:text-primary"
-        />
-      </label>
-      {fileName && (
-        <p className="text-xs break-all text-secondary" data-testid="holiday-import-file-name">
-          Chosen file: {fileName}
-        </p>
-      )}
+        <div className="flex flex-wrap items-center gap-2">
+          {/* hidden: the browser's own "No file chosen" would contradict the name shown here */}
+          <input
+            ref={fileInput}
+            type="file"
+            accept=".csv,text/csv"
+            data-testid="holiday-import-file"
+            disabled={busy}
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              // empty the box, so choosing the same file name again (after fixing it) counts as a change
+              e.target.value = "";
+              if (file) void choose(file);
+            }}
+            className="hidden"
+          />
+          <Button
+            variant="secondary"
+            size="sm"
+            stretch="auto"
+            type="button"
+            label="Choose file"
+            data-testid="holiday-import-choose"
+            disabled={busy}
+            onClick={() => fileInput.current?.click()}
+          />
+          {fileName && (
+            <span className="text-xs min-w-0 break-all text-secondary" data-testid="holiday-import-file-name">
+              Chosen file: {fileName}
+            </span>
+          )}
+        </div>
+      </div>
 
       {busy && !preview && (
         <p className="text-xs text-tertiary" role="status">
