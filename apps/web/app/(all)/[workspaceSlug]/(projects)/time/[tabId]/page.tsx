@@ -13,7 +13,11 @@ import { Tab, Tabs, TabsList, TabsPanel } from "@makeplane/propel/components/tab
 import { PageHead } from "@/components/core/page-title";
 import { useWorkspace } from "@/hooks/store/use-workspace";
 import { useUserPermissions } from "@/hooks/store/user";
-import { useCanReviewTime, usePendingApprovalCount } from "@/plane-web/components/time/approvals/access";
+import {
+  useCanReviewTime,
+  usePendingApprovalCount,
+  usePendingLeaveCount,
+} from "@/plane-web/components/time/approvals/access";
 import { getTimeTabs } from "@/plane-web/components/time/tabs";
 import type { Route } from "./+types/page";
 
@@ -30,9 +34,11 @@ function TimePage({ params }: Route.ComponentProps) {
   );
   // FORK: time-tracking-v2 S3b — Approvals only for reviewers; an unauthorized tabId falls back to the first tab.
   const canReview = useCanReviewTime(workspaceSlug) && isInternal;
-  const pendingCount = usePendingApprovalCount(workspaceSlug, canReview);
+  const pendingTimeCount = usePendingApprovalCount(workspaceSlug, canReview);
   // FORK: time-tracking-v2 S5 — Settings is for workspace admins only.
   const canAdminister = isInternal && allowPermissions([EUserPermissions.ADMIN], EUserPermissionsLevel.WORKSPACE);
+  // FORK: Push 3 — workspace admins also review leave, so it counts on the Approvals badge.
+  const pendingCount = pendingTimeCount + usePendingLeaveCount(workspaceSlug, canAdminister);
   const tabs = getTimeTabs({ canReview, pendingCount, canAdminister });
   // FORK: time-tracking-v2 S4 — S3b's old /time/requests/ link now lands on My timesheet, which holds My requests.
   const wantedKey = tabId === "requests" ? "timesheet" : tabId;

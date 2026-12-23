@@ -9,6 +9,7 @@ import type { ComponentType } from "react";
 import { TimeDashboard } from "./dashboard/root";
 import { ApprovalsTab } from "./approvals/root";
 import { EstimateAccuracyTab } from "./estimate-accuracy/root"; // FORK: time-tracking-v2 S7
+import { MyLeaveTab } from "./leave/my-leave"; // FORK: Push 3
 // FORK: time-tracking-v2 S5
 import { ReportsTab } from "./reports/root";
 import { SettingsTab } from "./settings/root";
@@ -35,6 +36,8 @@ export const getTimeTabs = ({
 }: TTabOptions = {}): TTimeTab[] => [
   { key: "dashboard", label: "Dashboard", content: TimeDashboard },
   { key: "timesheet", label: "My timesheet", content: TimesheetTab },
+  // FORK: Push 3 — every internal user requests their own leave here
+  { key: "leave", label: "My leave", content: MyLeaveTab },
   // FORK: time-tracking-v2 S5 — Reports for every internal user (members see only themselves)
   { key: "reports", label: "Reports", content: ReportsTab },
   // FORK: time-tracking-v2 S7 — estimate accuracy; the server scopes rows by role (members see their own)

@@ -7,18 +7,23 @@
 // History views over the requests the signed-in reviewer may act on.
 import { useMemo, useState } from "react";
 import { observer } from "mobx-react";
+import { useRouter, useSearchParams } from "next/navigation";
 import useSWR from "swr";
 import { Button } from "@makeplane/propel/components/button";
 import { Loader } from "@plane/blocks/skeleton";
+import { EUserPermissions, EUserPermissionsLevel } from "@plane/constants";
 import { cn } from "@plane/utils";
 import { useProject } from "@/hooks/store/use-project";
 import { useWorkspace } from "@/hooks/store/use-workspace";
+import { useUserPermissions } from "@/hooks/store/user";
 import { timeTrackingService } from "@/plane-web/services/time-tracking.service";
 import type { TTimeRequest } from "../../issues/worklog/types";
+import { LeaveApprovals } from "../leave/leave-approvals";
 import { APPROVALS_KEY } from "../requests/request-keys";
 import { RequestRow } from "../requests/request-row";
 import { safeTimeZone, type TReviewMode } from "../requests/request-utils";
 import { EMPTY_FILTERS, ApprovalFilters, filterOptions, withinDates, type TApprovalFilters } from "./filters";
+import { usePendingApprovalCount, usePendingLeaveCount } from "./access";
 import { ApprovalHistory } from "./history";
 import { ReviewDialog } from "./review-dialog";
 
@@ -34,7 +39,7 @@ const PAGE = 50;
 const MAX = 200;
 const REVIEWED_STATUSES = "approved,rejected,withdrawn";
 
-export const ApprovalsTab = observer(function ApprovalsTab() {
+const TimeRequestApprovals = observer(function TimeRequestApprovals() {
   const { currentWorkspace } = useWorkspace();
   const { getProjectById } = useProject();
   const workspaceSlug = currentWorkspace?.slug ?? "";
@@ -197,5 +202,57 @@ export const ApprovalsTab = observer(function ApprovalsTab() {
         onSwitchMode={(mode) => setReview((r) => (r ? { ...r, mode } : r))}
       />
     </div>
+  );
+});
+
+// FORK: Push 3 — workspace admins also review leave, in its own view beside the time requests. The view is
+// in the address (?view=leave) so a leave notification can open it. Project admins see time requests only.
+export const ApprovalsTab = observer(function ApprovalsTab() {
+  const { currentWorkspace } = useWorkspace();
+  const { allowPermissions } = useUserPermissions();
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const workspaceSlug = currentWorkspace?.slug ?? "";
+  const canReviewLeave = allowPermissions([EUserPermissions.ADMIN], EUserPermissionsLevel.WORKSPACE);
+  const timeCount = usePendingApprovalCount(workspaceSlug, canReviewLeave);
+  const leaveCount = usePendingLeaveCount(workspaceSlug, canReviewLeave);
+
+  if (!canReviewLeave) return <TimeRequestApprovals />;
+
+  const section = searchParams.get("view") === "leave" ? "leave" : "time";
+  const sections = [
+    { key: "time", label: "Time requests", count: timeCount },
+    { key: "leave", label: "Leave", count: leaveCount },
+  ];
+
+  return (
+    <>
+      <div className="px-4 pt-4">
+        <div
+          className="flex w-fit items-center gap-1 rounded-md bg-layer-1 p-0.5"
+          role="group"
+          aria-label="What to review"
+        >
+          {sections.map((s) => (
+            <button
+              key={s.key}
+              type="button"
+              aria-pressed={section === s.key}
+              data-testid={`approvals-section-${s.key}`}
+              onClick={() =>
+                router.replace(`/${workspaceSlug}/time/approvals/${s.key === "leave" ? "?view=leave" : ""}`)
+              }
+              className={cn(
+                "text-sm rounded px-3 py-1 text-secondary",
+                section === s.key && "bg-surface-1 font-medium text-primary shadow-raised-100"
+              )}
+            >
+              {s.count > 0 ? `${s.label} (${s.count > 99 ? "99+" : s.count})` : s.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {section === "leave" ? <LeaveApprovals /> : <TimeRequestApprovals />}
+    </>
   );
 });
