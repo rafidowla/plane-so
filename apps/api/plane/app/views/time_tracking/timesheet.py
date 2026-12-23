@@ -67,6 +67,7 @@ class TimesheetViewSet(BaseViewSet):
         return Response(TimesheetSerializer(queryset, many=True).data, status=status.HTTP_200_OK)
 
     @allow_permission(allowed_roles=[ROLE.ADMIN, ROLE.MEMBER, ROLE.GUEST], level="WORKSPACE")
+    @transaction.atomic  # FORK: leave requests — see lock_membership below
     def submit(self, request, slug):
         """Submit a period for approval: bundle the user's worklogs in range."""
         period_start = request.data.get("period_start")
@@ -80,6 +81,9 @@ class TimesheetViewSet(BaseViewSet):
         # FORK: time-tracking-v2 S3 — weekly approval is opt-in per workspace (off by default).
         if not limits.read_settings(workspace.id).weekly_approval_enabled:
             return _weekly_approval_disabled()
+        # FORK: leave requests — lock before reading the status (same order as review), so a
+        # submit can never overwrite an approval that happens at the same moment.
+        lock_membership(workspace.id, request.user.id)
         timesheet, _ = Timesheet.objects.get_or_create(
             workspace_id=workspace.id,
             user=request.user,

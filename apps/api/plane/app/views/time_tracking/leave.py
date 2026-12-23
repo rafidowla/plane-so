@@ -89,9 +89,14 @@ def parse_statuses(raw, default):
     return values
 
 
-def locked_leave(workspace_id, leave_id):
-    """Lock the person's membership row, then the leave row; 404 if there is no such leave."""
+def locked_leave(workspace_id, leave_id, owner_id=None):
+    """Lock the person's membership row, then the leave row; 404 if there is no such leave.
+
+    With ``owner_id``, another person's leave is the same 404.
+    """
     rows = MemberLeave.objects.filter(workspace_id=workspace_id, pk=leave_id)
+    if owner_id is not None:
+        rows = rows.filter(user_id=owner_id)
     user_id = rows.values_list("user_id", flat=True).first()
     leave = None
     if user_id is not None:

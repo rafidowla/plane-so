@@ -131,7 +131,8 @@ def days_off_many(workspace_id, user_ids, start, end):
                     leave_note=current.leave_note or note or "",
                 )
             elif fraction > current.leave_fraction:
-                current = current._replace(leave_fraction=fraction, leave_note=note or "")
+                # An empty note here must not erase the note of hours on the same day.
+                current = current._replace(leave_fraction=fraction, leave_note=note or current.leave_note)
             result[uid][day] = current
             day += timedelta(days=1)
     return result

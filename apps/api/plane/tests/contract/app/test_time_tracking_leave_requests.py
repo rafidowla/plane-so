@@ -25,6 +25,7 @@ from plane.db.models import (
     Workspace,
     WorkspaceMember,
 )
+from plane.utils.time_tracking.days_off import days_off_many
 from plane.utils.time_tracking.leave import lock_membership
 
 from .test_time_tracking_holidays_leave import (
@@ -425,8 +426,10 @@ class TestWithdraw:
     def test_only_the_person(self, s2):
         p = people(s2)
         leave = ask(p["member"], s2).data
+        unknown = withdraw(p["member"], s2, uuid.uuid4(), expect=404).json()
         for name in ("super", "admin", "lead"):
-            assert code(withdraw(p[name], s2, leave["id"], expect=403)) == "forbidden_user"
+            # someone else's id looks exactly like an unknown one
+            assert withdraw(p[name], s2, leave["id"], expect=404).json() == unknown
         withdraw(p["guest"], s2, leave["id"], expect=403)
         withdraw(p["outsider"], s2, leave["id"], expect=403)
         r = withdraw(p["member"], s2, leave["id"])
@@ -879,3 +882,190 @@ class TestConcurrency:
             hold=(s2["workspace"].id, m.id, lambda: None),
         )
         assert results[0].status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# review fixes, round 1
+# ---------------------------------------------------------------------------
+
+
+def submit_week(user, s, expect=200):
+    body = {"period_start": str(OCT[5]), "period_end": str(OCT[11])}
+    return call(user, "post", s, "timesheets/submit/", body, expect)
+
+
+@pytest.mark.parametrize("role", [20, 15, 5])
+def test_every_role_can_still_submit_a_week(s2, role):
+    user = make_user(s2["workspace"], role, "Sub")
+    weekly_approval(s2)
+    assert submit_week(user, s2).data["status"] == "submitted"
+
+
+@pytest.mark.django_db(transaction=True)
+class TestSubmitRaces:
+    def test_submit_never_reopens_a_week_approved_meanwhile(self, s2):
+        m = make_user(s2["workspace"], 15, "M")
+        weekly_approval(s2)
+        sheet = timesheet(s2, m, status=TimesheetStatus.SUBMITTED)
+        results = in_threads(
+            [lambda: submit_week(m, s2, expect=None)],
+            hold=(
+                s2["workspace"].id,
+                m.id,
+                lambda: Timesheet.objects.filter(pk=sheet.pk).update(status=TimesheetStatus.APPROVED),
+            ),
+        )
+        assert results[0].status_code == 400, results[0].content
+        sheet.refresh_from_db()
+        assert sheet.status == TimesheetStatus.APPROVED
+
+    def test_submit_and_approve_through_the_real_views(self, s2):
+        m = make_user(s2["workspace"], 15, "M")
+        weekly_approval(s2)
+        sheet = timesheet(s2, m, status=TimesheetStatus.SUBMITTED)
+        results = in_threads(
+            [
+                lambda: call(s2["user"], "post", s2, f"timesheets/{sheet.id}/review/", {"action": "approve"}),
+                lambda: submit_week(m, s2, expect=None),
+            ],
+            hold=(s2["workspace"].id, m.id, lambda: None),
+        )
+        assert results[0].status_code == 200 and results[1].status_code in (200, 400)
+        sheet.refresh_from_db()
+        assert sheet.status == TimesheetStatus.APPROVED
+
+    def test_approving_leave_and_the_week_at_once(self, s2):
+        p = people(s2)
+        weekly_approval(s2)
+        sheet = timesheet(s2, p["member"], status=TimesheetStatus.SUBMITTED)
+        leave = ask(p["member"], s2).data
+        results = in_threads(
+            [
+                lambda: review(p["admin"], s2, leave["id"], expect=None),
+                lambda: call(s2["user"], "post", s2, f"timesheets/{sheet.id}/review/", {"action": "approve"}),
+            ],
+            hold=(s2["workspace"].id, p["member"].id, lambda: None),
+        )
+        sheet.refresh_from_db()
+        row = MemberLeave.objects.get(pk=leave["id"])
+        assert results[1].status_code == 200 and sheet.status == TimesheetStatus.APPROVED
+        if results[0].status_code == 200:
+            # the leave won: it was approved before the week locked
+            assert row.status == "approved" and row.reviewed_at < sheet.reviewed_at
+        else:
+            assert results[0].json()["code"] == "week_locked" and row.status == "pending"
+
+
+class TestRateLimit:
+    def test_asking_and_withdrawing_in_a_loop_is_limited(self, s2):
+        m = make_user(s2["workspace"], 15, "M")
+        other = make_user(s2["workspace"], 15, "O")
+        for _ in range(30):
+            withdraw(m, s2, ask(m, s2).data["id"])
+        r = ask(m, s2, expect=429)
+        assert r.json() == {"error": "Too many leave requests. Please try again later.", "code": "rate_limited"}
+        assert int(r["Retry-After"]) > 0
+        # reading is not limited, and nobody else is affected
+        call(m, "get", s2, "time/leave-requests/", None, 200)
+        ask(other, s2)
+
+    def test_withdrawing_removes_the_unread_notices(self, s2, django_capture_on_commit_callbacks):
+        p = people(s2)
+        with django_capture_on_commit_callbacks(execute=True):
+            leave = ask(p["member"], s2).data
+            kept = ask(p["member"], s2, OCT[6]).data
+        sent = Notification.objects.filter(entity_name="leave_request")
+        sent.filter(entity_identifier=leave["id"], receiver=p["admin"]).update(read_at=BEFORE_LEAVE)
+        withdraw(p["member"], s2, leave["id"])
+        assert [n.receiver_id for n in sent.filter(entity_identifier=leave["id"])] == [p["admin"].id]
+        assert sent.filter(entity_identifier=kept["id"]).count() == 2
+
+
+def test_leave_notices_carry_an_empty_issue_activity(s2, django_capture_on_commit_callbacks):
+    p = people(s2)
+    with django_capture_on_commit_callbacks(execute=True):
+        leave = ask(p["member"], s2, note=NOTE).data
+        review(p["admin"], s2, leave["id"], note=REVIEW_NOTE)
+    rows = Notification.objects.filter(entity_name="leave_request")
+    assert {n.sender.split(":")[-1] for n in rows} == {"leave_submitted", "leave_approved"}
+    keys = ("id", "verb", "field", "actor", "new_value", "old_value", "old_identifier", "new_identifier")
+    for n in rows:
+        assert n.data["issue_activity"] == dict.fromkeys(keys)
+
+
+@pytest.mark.parametrize("order", [("hours", "half"), ("half", "hours")])
+def test_an_empty_half_day_note_never_hides_the_hours_note(s2, order):
+    m = make_user(s2["workspace"], 15, "M")
+    for portion in order:
+        MemberLeave.objects.create(
+            workspace=s2["workspace"],
+            user=m,
+            start_date=OCT[5],
+            end_date=OCT[5],
+            portion=portion,
+            minutes=60 if portion == "hours" else None,
+            note="Dentist" if portion == "hours" else "",
+            status="approved",
+        )
+    entry = days_off_many(s2["workspace"].id, [m.id], OCT[5], OCT[5])[m.id][OCT[5]]
+    assert entry.leave_note == "Dentist" and entry.leave_minutes == 60
+
+
+class TestLeaverApproval:
+    @pytest.mark.parametrize("change", [{"is_active": False}, {"role": 5}])
+    def test_cannot_approve_but_can_reject(self, s2, change):
+        p = people(s2)
+        leave = ask(p["member"], s2).data
+        WorkspaceMember.objects.filter(workspace=s2["workspace"], member=p["member"]).update(**change)
+        assert code(review(p["admin"], s2, leave["id"], expect=409)) == "not_a_member"
+        assert MemberLeave.objects.get(pk=leave["id"]).status == "pending"
+        assert review(p["admin"], s2, leave["id"], "reject").data["status"] == "rejected"
+
+
+class TestDateLimits:
+    @pytest.mark.parametrize(
+        "start, end, portion, minutes",
+        [
+            ("9999-12-31", "9999-12-31", "hours", 60),
+            ("9999-12-31", "9999-12-31", "full", None),
+            ("1999-12-31", "1999-12-31", "full", None),
+            ("2101-01-01", "2101-01-01", "full", None),
+            ("0001-01-01", "9999-12-31", "full", None),
+        ],
+    )
+    def test_years(self, s2, start, end, portion, minutes):
+        m = make_user(s2["workspace"], 15, "M")
+        assert code(ask(m, s2, start, end, portion, minutes, expect=400)) == "invalid_date"
+        body = {"user_id": str(m.id), "start_date": start, "end_date": end, "portion": portion}
+        if minutes:
+            body["minutes"] = minutes
+        assert code(call(s2["user"], "post", s2, "time/leave/", body, 400)) == "invalid_date"
+
+    def test_edges_of_the_range_are_fine(self, s2):
+        m = make_user(s2["workspace"], 15, "M")
+        ask(m, s2, "2000-01-01")
+        ask(m, s2, "2100-12-31")
+
+    def test_one_leave_covers_at_most_366_days(self, s2):
+        m = make_user(s2["workspace"], 15, "M")
+        assert code(ask(m, s2, "2028-01-01", "2029-01-01", expect=400)) == "range_too_long"
+        assert code(add_leave(s2, m, "2028-01-01", "2029-01-01", expect=400)) == "range_too_long"
+        row = add_leave(s2, m, "2028-01-01", "2028-12-31").data
+        r = call(s2["user"], "patch", s2, f"time/leave/{row['id']}/", {"end_date": "2029-01-01"}, 400)
+        assert code(r) == "range_too_long"
+
+    def test_an_older_longer_row_can_still_be_read_renamed_and_deleted(self, s2):
+        m = make_user(s2["workspace"], 15, "M")
+        row = MemberLeave.objects.create(
+            workspace=s2["workspace"],
+            user=m,
+            start_date=date(1998, 1, 1),
+            end_date=date(2003, 1, 1),
+            status="approved",
+        )
+        url = f"time/leave/{row.id}/"
+        assert [r["id"] for r in call(m, "get", s2, "time/leave/", None, 200).data] == [str(row.id)]
+        # the web edit form sends every field back
+        same = {"start_date": "1998-01-01", "end_date": "2003-01-01", "portion": "full", "note": "Old"}
+        call(s2["user"], "patch", s2, url, same, 200)
+        call(s2["user"], "delete", s2, url, None, 204)

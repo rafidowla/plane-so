@@ -13,6 +13,9 @@ so a week cannot be approved and have its leave changed at the same moment.
 carry the type or the note.
 """
 
+# Python imports
+from datetime import date
+
 # Django imports
 from django.db import transaction
 from django.db.models import Q
@@ -37,6 +40,9 @@ from plane.utils.time_tracking.tz import local_today, workspace_tz
 
 MAX_NOTE = 500
 HOURS_STEP = 30
+# Checked whenever dates are set or changed; older rows outside them stay readable and deletable.
+FIRST_DATE, LAST_DATE = date(2000, 1, 1), date(2100, 12, 31)
+MAX_DAYS = 366
 # Only these rows take up a date; rejected and withdrawn ones never conflict.
 LIVE_STATUSES = (LeaveStatus.PENDING, LeaveStatus.APPROVED)
 NOTIFICATION_ENTITY = "leave_request"
@@ -87,8 +93,12 @@ def check_week_open(workspace_id, user_id, start, end):
 
 
 def check_shape(start, end, portion, minutes):
+    if not (FIRST_DATE <= start <= LAST_DATE and FIRST_DATE <= end <= LAST_DATE):
+        refuse("invalid_date", "Leave dates must be between the years 2000 and 2100.")
     if end < start:
         refuse("invalid_range", "end_date can't be before start_date.")
+    if (end - start).days + 1 > MAX_DAYS:
+        refuse("range_too_long", "One leave can cover at most 366 days. Split it into shorter ones.")
     if portion == LeavePortion.HALF.value and start != end:
         refuse("half_day_range", "A half day of leave must start and end on the same date.")
     if portion != LeavePortion.HOURS.value:
@@ -239,6 +249,10 @@ def _notify(leave, receiver_ids, kind, title, actor_id, include_review_note=Fals
     }
     if include_review_note:
         payload["review_note"] = leave.review_note
+    # Web tabs from before this release read ``data.issue_activity.field`` without a check.
+    issue_activity = dict.fromkeys(
+        ("id", "verb", "field", "actor", "new_value", "old_value", "old_identifier", "new_identifier")
+    )
     workspace_id, leave_id = leave.workspace_id, leave.id
 
     def send():
@@ -253,7 +267,7 @@ def _notify(leave, receiver_ids, kind, title, actor_id, include_review_note=Fals
                     entity_name=NOTIFICATION_ENTITY,
                     sender=f"in_app:time_tracking:{kind}",
                     title=title.format(name=person_name),
-                    data={"leave_request": payload, "actor": str(actor_id)},
+                    data={"leave_request": payload, "issue_activity": issue_activity, "actor": str(actor_id)},
                 )
                 for receiver_id in receiver_ids
             ]
